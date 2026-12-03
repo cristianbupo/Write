@@ -87,11 +87,13 @@ public:
   ScribblePen getPenForSelection() const;
   // typed text (scribbletext.cpp): one editing session at a time, on currPage
   bool textActive() const { return textSession != NULL; }
-  bool textBegin(Point pos);
-  bool textUpdate(const char* text, int cursor);
+  bool textBegin(Point pos, int place = 0);
+  bool textUpdate(const char* text, int cursor, int selstart = -1, int selend = -1);
+  bool textSelection(int* start, int* end) const;
   void textEnd(bool keepinput = false);
   int textMoveLine(int dir);
-  bool textEdgeKey(int dir);
+  bool textEdgeMove(int dir, bool remove);
+  void doLongPressAction(Point pos) override;
   std::string textInitial() const;
   int textInitialCursor() const;
   std::string textCurrent() const;
@@ -238,6 +240,11 @@ protected:
   TextSession* textSession = NULL;
   void textDrawCaret(Painter* painter);
   void textRefresh(bool layout);
+  // a long press with the text tool
+  static const int TEXT_LONG_PRESS_MS = 700;
+  Timestamp textPressTime = 0;
+  bool textLongPressed = false;
+  Point textLongPressPos;
   Element* textWordAt(Point pos, bool* after) const;
 
   // for groupStrokes

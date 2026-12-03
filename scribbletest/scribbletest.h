@@ -94,7 +94,10 @@ private:
   Point toScreen(Point pos);
   void tap(Point pos);
   void typeText(const char* s);
-  void typeKey(int key);
+  void typeKey(int key, int mod = 0);
+  int dirtyCount();
+  void test23();
+  void test24();
   Point typedWordPos(const char* word, int nth = 0);
   void snap(const char* name);
   void synctest01();

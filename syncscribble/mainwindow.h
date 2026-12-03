@@ -24,6 +24,13 @@ public:
   void createTextBar();
   void textBarBegin(ScribbleArea* area);
   void textBarSync();
+  void textBarImeText(const char* text, int selstart, int selend);
+  void textBarInsert(const std::string& ins);
+  void textBarPaste();
+  void textBarFixClipboard();
+  bool textBarSelection(int* start, int* end) const;
+  static int countChars(const std::string& s);
+  static std::string clipToBar(const std::string& s);
   static const char* TEXT_BAR_BREAK;
   static const char* TEXT_BAR_INK;
   void textBarEnd();
@@ -185,6 +192,13 @@ public:
   ScribbleArea* textArea = NULL;
   std::string textBarText;
   int textBarCursor = 0;
+  int textBarSel0 = -1, textBarSel1 = -1;  // selected characters, -1 for none
+  bool textBarBusy = false;  // the edit is being set from the page
+  std::vector<std::function<bool(SvgGui*, SDL_Event*)>> textBarHandlers;  // the edit's own
+  Button* textBarMenuPaste = NULL;  // Paste of the edit's menu
+  // offered by a long press on the page with the text tool
+  Widget* textPopup = NULL;
+  Button* textPopupPaste = NULL;
 
 private:
   ScribbleApp* app;

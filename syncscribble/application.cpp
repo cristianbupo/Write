@@ -183,7 +183,12 @@ static const char* getLocale()
 }
 
 // for better text editing (see mapsapp)
-void PLATFORM_setImeText(const char* text, int selStart, int selEnd) {}
+// here it is used to follow cursor and selection of the edit in which text for the page is typed
+void PLATFORM_setImeText(const char* text, int selStart, int selEnd)
+{
+  if(ScribbleApp::app)
+    ScribbleApp::app->imeTextChanged(text, selStart, selEnd);
+}
 
 // Windows DPI notes: GetDpiForMonitor(MDT_RAW_DPI) returns error (not supported) in Windows 8.1 VM
 // - GetDpiForMonitor(MDT_EFFECTIVE_DPI) is what SDL uses (returns 120; actual is 210 and 125% scaling)

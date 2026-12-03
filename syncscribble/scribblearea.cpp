@@ -1050,6 +1050,21 @@ bool ScribbleArea::viewHref(const char* href)
 }
 
 // handle clicking on links
+// A long press with the text tool places the caret, as a tap does, and offers to paste there; pos is in
+//  the window
+void ScribbleArea::doLongPressAction(Point pos)
+{
+  if(!app || !scribbleDoc->scribbleMode || scribbleDoc->scribbleMode->getMode() != MODE_TEXT)
+    return;
+  Point p = globalToScreen(pos);
+  textLongPressed = false;
+  if(!doClickAction(p) || !textActive())
+    return;
+  textLongPressed = true;
+  textLongPressPos = p;
+  app->showTextPopup(Point(pos.x, std::max(Dim(0), pos.y - 64)));
+}
+
 bool ScribbleArea::doClickAction(Point pos)
 {
   //scribbleDoc->setActiveArea(this);
@@ -1063,6 +1078,11 @@ bool ScribbleArea::doClickAction(Point pos)
     setPageNum(pagenum);
   // with the text tool, a tap with a finger or the mouse places the caret, as one with the pen does
   if(scribbleDoc->scribbleMode->getMode() == MODE_TEXT) {
+    // the end of a long press, which has placed the caret already
+    bool longpressed = textLongPressed && pos.dist(textLongPressPos) < 20;
+    textLongPressed = false;
+    if(longpressed)
+      return true;
     clearSelection();
     textBegin(dimToPageDim(gpos));
     return true;
@@ -1459,8 +1479,12 @@ void ScribbleArea::doPressEvent(const InputEvent& event)
     case MODE_INSSPACEVERT:
     case MODE_INSSPACEHORZ:
     case MODE_INSSPACERULED:
+      clearSelection();
+      break;
     case MODE_TEXT:
       clearSelection();
+      textPressTime = event.t;
+      textLongPressed = false;
       break;
     case MODE_MOVESEL:
       currMode = currSelection->selector->drawHandles ? MODE_MOVESELFREE : MODE_MOVESELRULED;
@@ -1940,9 +1964,17 @@ void ScribbleArea::doReleaseEvent(const InputEvent& event)
     }
     break;
   case MODE_TEXT:
-    // a tap places the caret: in the typed text there, else at the start of new text
-    if(prevPos.dist(initialPos) < 0.5*currPage->yruling(true))
+    // a tap places the caret: in the typed text there, else at the start of new text; a long one offers
+    //  to paste too (done already if it was reported as a long press)
+    if(textLongPressed)
+      textLongPressed = false;
+    else if(prevPos.dist(initialPos) < 0.5*currPage->yruling(true)) {
       textBegin(prevPos);
+      if(app && textActive() && textPressTime > 0 && event.t - textPressTime >= TEXT_LONG_PRESS_MS) {
+        Point gpos = screenToGlobal(prevRawPos);
+        app->showTextPopup(Point(gpos.x, std::max(Dim(0), gpos.y - 64)));
+      }
+    }
     break;
   case MODE_BOOKMARK:
     // previously, we fell through to MODE_STROKE, but now bookmarks are handled separately

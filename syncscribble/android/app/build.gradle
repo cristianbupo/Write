@@ -6,8 +6,9 @@ android {
     namespace 'com.styluslabs.writeqt'
     defaultConfig {
         applicationId "com.styluslabs.writeqt"
-        versionCode 25
-        versionName "3.0.25"
+        // Write Typed has its own version name; upstream Write is 3.0.24
+        versionCode 26
+        versionName "1.0-beta3"
         // SDK 18 for GLES 3.0 (linking fails for ES3.1 fns for armv7), SDK 21 for GLES 3.1
         minSdkVersion 21
         targetSdkVersion 29
@@ -51,7 +52,6 @@ android {
             signingConfig signingConfigs.debug
             minifyEnabled false
             applicationIdSuffix ".typed"
-            versionNameSuffix "-typed"
             ndk {
                 abiFilters 'arm64-v8a'
             }

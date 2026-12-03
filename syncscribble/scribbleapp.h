@@ -156,6 +156,9 @@ public:
   void refreshUI(ScribbleDoc* doc, int reason);
   bool oneTimeTip(const char* id, Point pos = {}, const char* message = NULL);
   void showSelToolbar(Point pos);
+  void showTextPopup(Point pos);
+  static bool isPlainText(const char* cliptext);
+  void imeTextChanged(const char* text, int selstart, int selend);
   void doCommand(int cmd);
   // typed text: a session started or ended in area
   void textInputBegin(ScribbleArea* area);

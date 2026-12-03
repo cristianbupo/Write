@@ -121,6 +121,9 @@ ScribbleWidget::ScribbleWidget(ScribbleView* sv) : Widget(new SvgCustomNode), sc
       }
       else {
         Dim speed = scribbleView->cfg->Float("wheelScrollSpeed");
+#if PLATFORM_ANDROID
+        speed *= 3;  // a notch of the wheel of a mouse on a tablet: about two ruled lines
+#endif
         if(mods & KMOD_SHIFT)
           scribbleView->scrollBy(speed*event->wheel.y, -speed*event->wheel.x);
         else

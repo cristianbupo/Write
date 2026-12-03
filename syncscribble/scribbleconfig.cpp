@@ -334,6 +334,12 @@ bool ScribbleConfig::loadConfig(const pugi::xml_node& cfgroot)
     }
   }
   //migrateConfig();
+  // the toolbar layout is always saved, so a change of its default needs this: the default of mobile
+  //  devices before it had a save button
+  static const char* oldToolBars = "docTitle,stretch,tools,separator,undoRedoBtn,separator,seltools,"
+      "separator,actionShow_Bookmarks,actionShow_Clippings,actionSplitView,separator,actionOverflow_Menu";
+  if(cfgS["toolBars2"] == oldToolBars)
+    cfgS["toolBars2"] = ScribbleConfig().String("toolBars2");
   return true;
 }
 

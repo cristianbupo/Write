@@ -218,7 +218,9 @@ void ScribbleTest::runAll(bool runsynctest)
     &ScribbleTest::test19,
     &ScribbleTest::test20,
     &ScribbleTest::test21,
-    &ScribbleTest::test22
+    &ScribbleTest::test22,
+    &ScribbleTest::test23,
+    &ScribbleTest::test24
   };
   unsigned int totaltests = sizeof(tests)/sizeof(tests[0]);
   unsigned int synconlytest = 16;  // synctest01 is for sync only
@@ -1489,13 +1491,14 @@ void ScribbleTest::typeText(const char* s)
   ScribbleApp::gui->sdlEvent(&event);
 }
 
-void ScribbleTest::typeKey(int key)
+void ScribbleTest::typeKey(int key, int mod)
 {
   SDL_Event event;
   SDL_zero(event);
   event.type = SDL_KEYDOWN;
   event.key.state = SDL_PRESSED;
   event.key.keysym.sym = key;
+  event.key.keysym.mod = mod;
   ScribbleApp::gui->sdlEvent(&event);
   event.type = SDL_KEYUP;
   event.key.state = SDL_RELEASED;
@@ -1555,7 +1558,7 @@ void ScribbleTest::backspace(int n)
     std::string text = scribbleArea->textCurrent();
     int cursor = scribbleArea->textCursor();
     if(cursor <= 0) {
-      scribbleArea->textEdgeKey(-1);
+      scribbleArea->textEdgeMove(-1, true);
       continue;
     }
     size_t end = 0;
@@ -1947,6 +1950,198 @@ void ScribbleTest::test22()
   expectUntouched(typedWordPos("wrap"), "test 22: open and close a wrapped paragraph");
   scribbleMode->setMode(MODE_STROKE);
   snap("test22_b_drawing");
+}
+
+int ScribbleTest::dirtyCount()
+{
+  int n = scribbleDoc->document->dirtyCount;
+  for(Page* p : scribbleDoc->document->pages)
+    n += p->dirtyCount;
+  return n;
+}
+
+// pasting text, and the selection of the typing bar
+void ScribbleTest::test23()
+{
+  scribbleArea->gotoPos(0, Point(0,0));
+  PageProperties props(560, 800, 0, 40, 100);
+  scribbleDoc->setPageProperties(&props, false, true, false);
+  ScribbleApp* app = scribbleDoc->app;
+  MainWindow* win = ScribbleApp::win;
+  scribbleMode->setMode(MODE_TEXT);
+  // the mode of the main window is not the one of the test
+  const int appmode = app->scribbleMode->getMode();
+  app->newClipboard = false;
+
+  // Ctrl+V in the typing bar keeps the line breaks of the clipboard
+  SDL_SetClipboardText("one\ntwo\r\nthree\tfour");
+  tap(Point(130, 100));
+  typeKey(SDLK_v, KMOD_CTRL);
+  expect(scribbleArea->textCurrent() == "one\ntwo\nthree four", "test 23: Ctrl+V keeps line breaks");
+  // the Paste command of the toolbar: the same, at the caret
+  typeKey(SDLK_RETURN);
+  app->pasteClipboard();
+  expect(scribbleArea->textCurrent() == "one\ntwo\nthree four\none\ntwo\nthree four", "test 23: toolbar Paste at the caret");
+  typeKey(SDLK_ESCAPE);
+  snap("test23_a_pasted");
+  // with no caret nothing is pasted; from another tool, the text tool is chosen
+  int before = dirtyCount();
+  app->setMode(MODE_STROKE);
+  app->pasteClipboard();
+  expect(!scribbleArea->textActive() && app->scribbleMode->getMode() == MODE_TEXT && dirtyCount() == before,
+      "test 23: Paste of text without a caret selects the text tool only");
+
+  // a long press on the page places the caret and offers to paste
+  SDL_SetClipboardText("pasted\nby long press");
+  Point lp = toScreen(Point(130, 420));
+  scribbleArea->doLongPressAction(scribbleArea->screenToGlobal(lp));
+  expect(scribbleArea->textActive() && win->textPopup->isVisible(), "test 23: long press places the caret and shows the popup");
+  scribbleArea->doClickAction(lp);  // the tap that ends the long press
+  expect(scribbleArea->textActive() && win->textPopup->isVisible(), "test 23: the end of a long press changes nothing");
+  win->textPopupPaste->onClicked();
+  expect(scribbleArea->textCurrent() == "pasted\nby long press" && !win->textPopup->isVisible(), "test 23: Paste of the popup");
+
+  // Paste of the menu of the typing bar, and text with a line break from the keyboard
+  expect(win->textBarMenuPaste != NULL, "test 23: Paste button of the typing bar found");
+  typeKey(SDLK_RETURN);
+  SDL_SetClipboardText("menu");
+  if(win->textBarMenuPaste)
+    win->textBarMenuPaste->onClicked();
+  typeText("a\nb");
+  expect(scribbleArea->textCurrent() == "pasted\nby long press\nmenua\nb", "test 23: menu Paste, and text input with a line break");
+
+  // the selection of the typing bar is shown on the page: here over a line end
+  for(int ii = 0; ii < 3; ++ii)
+    typeKey(SDLK_LEFT, KMOD_SHIFT);
+  int sel0 = 0, sel1 = 0;
+  expect(scribbleArea->textSelection(&sel0, &sel1) && sel0 == 25 && sel1 == 28, "test 23: selection of the typing bar");
+  snap("test23_b_selection");
+  typeText("X");
+  expect(scribbleArea->textCurrent() == "pasted\nby long press\nmenuX" && !scribbleArea->textSelection(&sel0, &sel1),
+      "test 23: typing replaces the selection");
+  // copied text has line breaks
+  typeKey(SDLK_RETURN);
+  typeText("end");
+  for(int ii = 0; ii < 5; ++ii)
+    typeKey(SDLK_LEFT, KMOD_SHIFT);
+  typeKey(SDLK_c, KMOD_CTRL);
+  char* clip = SDL_GetClipboardText();
+  expect(clip && std::string(clip) == "X\nend", "test 23: copied text has line breaks");
+  SDL_free(clip);
+  // Return replaces a selection
+  typeKey(SDLK_RETURN);
+  expect(scribbleArea->textCurrent() == "pasted\nby long press\nmenu\n", "test 23: Return replaces the selection");
+  typeKey(SDLK_BACKSPACE);
+  typeKey(SDLK_ESCAPE);
+
+  // the saved toolbar layout of before the save button is replaced
+  ScribbleConfig oldcfg;
+  oldcfg.loadConfigString("<map><string name=\"toolBars2\" value=\"docTitle,stretch,tools,separator,undoRedoBtn,"
+      "separator,seltools,separator,actionShow_Bookmarks,actionShow_Clippings,actionSplitView,separator,"
+      "actionOverflow_Menu\"/></map>");
+  expect(strstr(oldcfg.String("toolBars2"), "actionSave") != NULL, "test 23: old toolbar layout gets the save button");
+
+  // what Write copies is markup, which is still pasted as a drawing
+  expect(ScribbleApp::isPlainText(" one\ntwo") && !ScribbleApp::isPlainText(" <svg></svg>")
+      && !ScribbleApp::isPlainText(" \n") && !ScribbleApp::isPlainText(NULL), "test 23: what is plain text");
+  app->setMode(appmode);
+  scribbleMode->setMode(MODE_STROKE);
+  snap("test23_c_done");
+}
+
+// blank lines: the caret crosses them, Backspace and Delete remove them
+void ScribbleTest::test24()
+{
+  scribbleArea->gotoPos(0, Point(0,0));
+  PageProperties props(560, 800, 0, 40, 100);
+  scribbleDoc->setPageProperties(&props, false, true, false);
+  scribbleMode->setMode(MODE_TEXT);
+  const std::string first = "first paragraph", second = "second paragraph";
+  auto at = [this](const std::string& s, int cursor){
+    return scribbleArea->textActive() && scribbleArea->textCurrent() == s && scribbleArea->textCursor() == cursor;
+  };
+  // two paragraphs with two blank lines between: the text read for editing ends at the second blank
+  //  line, so the keys below act at the ends of that text
+  tap(Point(130, 100));
+  insertText(first.c_str());
+  scribbleArea->textEnd();
+  tap(Point(130, 220));
+  insertText(second.c_str());
+  scribbleArea->textEnd();
+
+  // arrows
+  int before = dirtyCount();
+  tap(Point(130, 180));
+  expect(at("\n" + second, 0), "test 24: caret on the second blank line");
+  typeKey(SDLK_LEFT);
+  expect(at(first + "\n", 16), "test 24: Left to the blank line above");
+  typeKey(SDLK_LEFT);
+  expect(at(first + "\n", 15), "test 24: Left to the end of the paragraph above");
+  typeKey(SDLK_RIGHT);
+  typeKey(SDLK_RIGHT);
+  expect(at("\n" + second, 0), "test 24: Right to the blank line below");
+  typeKey(SDLK_RIGHT);
+  expect(at("\n" + second, 1), "test 24: Right to the start of the paragraph below");
+  typeKey(SDLK_LEFT);
+  typeKey(SDLK_UP);
+  expect(at(first + "\n", 16), "test 24: Up to the blank line above");
+  typeKey(SDLK_UP);
+  expect(at(first + "\n", 0), "test 24: Up into the paragraph above");
+  typeKey(SDLK_DOWN);
+  typeKey(SDLK_DOWN);
+  expect(at("\n" + second, 0), "test 24: Down across the blank lines");
+  typeKey(SDLK_DOWN);
+  expect(at("\n" + second, 1), "test 24: Down into the paragraph below");
+  snap("test24_a_arrows");
+  typeKey(SDLK_ESCAPE);
+  expect(dirtyCount() == before, "test 24: moving the caret changes nothing");
+
+  // Backspace on a blank line removes the blank line above it, then the line itself
+  Point secondpos = typedWordPos("second");
+  tap(Point(130, 180));
+  typeKey(SDLK_BACKSPACE);
+  expect(at(first + "\n\n" + second, 16), "test 24: Backspace removes the blank line above");
+  typeKey(SDLK_BACKSPACE);
+  expect(at(first + "\n" + second, 15), "test 24: Backspace removes the blank line of the caret");
+  typeKey(SDLK_ESCAPE);
+  expect(std::abs(typedWordPos("second").y - (secondpos.y - 80)) < 0.5, "test 24: the paragraph below moved up two lines");
+  undo();
+  undo();
+  expect(std::abs(typedWordPos("second").y - secondpos.y) < 0.5, "test 24: undo puts the blank lines back");
+  // Delete does the same from above
+  tap(Point(130, 140));
+  expect(at(first + "\n", 16), "test 24: caret on the first blank line");
+  typeKey(SDLK_DELETE);
+  expect(at(first + "\n\n" + second, 16), "test 24: Delete removes the blank line below");
+  typeKey(SDLK_DELETE);
+  expect(at(first + "\n" + second, 16), "test 24: Delete removes the blank line of the caret");
+  typeKey(SDLK_ESCAPE);
+  expect(std::abs(typedWordPos("second").y - (secondpos.y - 80)) < 0.5, "test 24: the paragraph below moved up two lines (2)");
+
+  // a blank line under a drawing: Backspace and Left move the caret, and nothing else
+  scribbleMode->setMode(MODE_STROKE);
+  Point d = toScreen(Point(200, 250));
+  ie(d.x, d.y, 0, pen, press);
+  ie(d.x + 150, d.y + 60, 0, pen);
+  ie(d.x, d.y + 120, 0, pen);
+  ie(0, 0, 0, pen, release);
+  scribbleMode->setMode(MODE_TEXT);
+  tap(Point(130, 460));
+  insertText("below");
+  scribbleArea->textEnd();
+  Point below = typedWordPos("below");
+  before = dirtyCount();
+  tap(Point(130, 420));
+  typeKey(SDLK_BACKSPACE);
+  expect(scribbleArea->textActive() && scribbleArea->textCurrent().empty(), "test 24: Backspace under a drawing moves the caret up");
+  typeKey(SDLK_LEFT);
+  typeKey(SDLK_DOWN);
+  typeKey(SDLK_DOWN);
+  typeKey(SDLK_DOWN);
+  typeKey(SDLK_ESCAPE);
+  expect(dirtyCount() == before && typedWordPos("below") == below, "test 24: nothing moved under the drawing");
+  scribbleMode->setMode(MODE_STROKE);
+  snap("test24_b_done");
 }
 
 // back and forth test for whiteboard

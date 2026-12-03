@@ -136,7 +136,9 @@ void MainWindow::refreshCommonUI(ScribbleDoc* doc, const UIState* uiState)
   actionInvert_Selection->setEnabled(uiState->activeSel || uiState->pageSel);
   actionCreate_Link->setEnabled(uiState->activeSel);
   actionUngroup->setEnabled(uiState->selHasGroup);
-  actionPaste->setEnabled(app->clipboard != NULL || !ScribbleApp::cfg->Bool("preloadClipboard"));
+  // text of the system clipboard can be pasted as typed text
+  actionPaste->setEnabled(app->clipboard != NULL || !ScribbleApp::cfg->Bool("preloadClipboard")
+      || SDL_HasClipboardText());
 
   actionPrevious_View->setEnabled(uiState->prevView);
   actionNext_View->setEnabled(uiState->nextView);
@@ -726,6 +728,31 @@ void MainWindow::setupUI(ScribbleApp* a)
   });
 
   selectFirst("#main-container")->addWidget(selPopup);
+
+  // popup of a long press on the page with the text tool
+  textPopupPaste = createToolbutton(SvgGui::useFile(":/icons/ic_menu_paste.svg"), _("Paste"), true);
+  textPopupPaste->onClicked = [this](){ ScribbleApp::gui->closeMenus(); app->pasteClipboard(); };
+  textPopup = new AbsPosWidget(loadSVGFragment(
+       "<g class='menu' position='absolute' box-anchor='fill' layout='box'></g>"));
+  textPopup->addWidget(createToolbar({textPopupPaste}));
+  textPopup->setVisible(false);
+  textPopup->addHandler([this](SvgGui* gui, SDL_Event* event){
+    if(event->type == SvgGui::OUTSIDE_PRESSED) {
+      gui->closeMenus();
+      return true;
+    }
+    if(event->type == SvgGui::OUTSIDE_MODAL) {
+      gui->closeMenus();
+      return false;
+    }
+    // typing closes the popup and goes on
+    if((event->type == SDL_KEYDOWN && !event->key.repeat) || event->type == SDL_TEXTINPUT) {
+      gui->closeMenus();
+      return textBarEdit && textArea ? textBarEdit->sdlEvent(gui, event) : false;
+    }
+    return false;
+  });
+  selectFirst("#main-container")->addWidget(textPopup);
   // set up one-time help popups
   setupHelpTips();
 
@@ -920,24 +947,15 @@ void MainWindow::createTextBar()
   textBar->setVisible(false);
   selectFirst("#pen-toolbar-container")->addWidget(textBar);
 
-  auto handlers = textBarEdit->sdlHandlers;
+  textBarHandlers = textBarEdit->sdlHandlers;
   textBarEdit->sdlHandlers.clear();
-  textBarEdit->addHandler([this, handlers](SvgGui* gui, SDL_Event* event){
+  textBarEdit->addHandler([this](SvgGui* gui, SDL_Event* event){
     bool active = textArea && textArea->textActive();
     SDL_Keycode key = active && event->type == SDL_KEYDOWN ? event->key.keysym.sym : SDLK_UNKNOWN;
+    bool ctrl = key != SDLK_UNKNOWN && (event->key.keysym.mod & KMOD_CTRL);
     // keys that the page handles instead of the text edit
     if(key == SDLK_RETURN || key == SDLK_KP_ENTER) {
-      // a new line, shown in the edit as a paragraph sign
-      std::string s = textBarEdit->text();
-      int cursor = textBarEdit->getCursorPos();
-      size_t pos = 0;
-      for(int n = 0; pos < s.size(); ++pos) {
-        if((s[pos] & 0xC0) != 0x80 && n++ == cursor) break;
-      }
-      s.insert(pos, TEXT_BAR_BREAK);
-      textBarEdit->setText(s.c_str());
-      textBarEdit->setCursorPos(cursor + 1);
-      textBarSync();
+      textBarInsert(TEXT_BAR_BREAK);  // a new line, shown in the edit as a paragraph sign
       return true;
     }
     if(key == SDLK_ESCAPE || key == SDLK_AC_BACK) {
@@ -953,26 +971,54 @@ void MainWindow::createTextBar()
       }
       return true;
     }
+    if(ctrl && key == SDLK_v) {
+      app->pasteClipboard();  // text at the caret, with its line breaks, or a drawing
+      return true;
+    }
+    if(active && event->type == SDL_TEXTINPUT && strpbrk(event->text.text, "\r\n")) {
+      textBarInsert(clipToBar(event->text.text));
+      return true;
+    }
     std::string before = active ? textBarEdit->text() : std::string();
     int cursorbefore = active ? textBarEdit->getCursorPos() : 0;
+    int s0 = 0, s1 = 0;
+    bool hadsel = active && textBarSelection(&s0, &s1);
     bool res = false;
-    for(auto it = handlers.rbegin(); it != handlers.rend() && !res; ++it)
+    for(auto it = textBarHandlers.rbegin(); it != textBarHandlers.rend() && !res; ++it)
       res = (*it)(gui, event);
     if(!textArea || !textArea->textActive())
       return res;
-    // backspace at the start or delete at the end, with nothing to remove: for the lines beyond
-    if((key == SDLK_BACKSPACE || key == SDLK_DELETE) && active && textBarEdit->text() == before
+    if(ctrl && (key == SDLK_c || key == SDLK_x))
+      textBarFixClipboard();
+    // a key at the start or at the end with nothing to do in the edit: for the lines beyond
+    bool edgekey = key == SDLK_BACKSPACE || key == SDLK_DELETE || key == SDLK_LEFT || key == SDLK_RIGHT;
+    if(edgekey && !ctrl && !(event->key.keysym.mod & KMOD_SHIFT) && !hadsel && textBarEdit->text() == before
         && textBarEdit->getCursorPos() == cursorbefore) {
-      int nchars = 0;
-      for(char c : before)
-        if((c & 0xC0) != 0x80) ++nchars;
-      if(key == SDLK_BACKSPACE ? cursorbefore == 0 : cursorbefore == nchars)
-        textArea->textEdgeKey(key == SDLK_BACKSPACE ? -1 : 1);
+      bool back = key == SDLK_BACKSPACE || key == SDLK_LEFT;
+      if(cursorbefore == (back ? 0 : countChars(before)))
+        textArea->textEdgeMove(back ? -1 : 1, key == SDLK_BACKSPACE || key == SDLK_DELETE);
       return true;
     }
     textBarSync();
     return res;
   });
+
+  // the menu of the edit (long press in it): its actions must reach the page too, and paste keeps the
+  //  line breaks
+  for(Widget* w : textBarEdit->select(".toolbutton")) {
+    Button* btn = static_cast<Button*>(w);
+    SvgNode* titlenode = btn->containerNode()->selectFirst(".title");
+    std::string title = titlenode && titlenode->type() == SvgNode::TEXT ? static_cast<SvgText*>(titlenode)->text() : "";
+    auto fn = btn->onClicked;
+    if(title == "Paste") {
+      btn->onClicked = [this](){ ScribbleApp::gui->closeMenus(); app->pasteClipboard(); };
+      textBarMenuPaste = btn;
+    }
+    else if(title == "Cut" || title == "Copy")
+      btn->onClicked = [this, fn](){ fn(); textBarFixClipboard(); textBarSync(); };
+    else if(title == "Select All")
+      btn->onClicked = [this, fn](){ fn(); textBarSync(); };
+  }
 }
 
 // In the text edit, which has a single line, a new line is shown as a paragraph sign and a handwritten
@@ -997,21 +1043,141 @@ static std::string barToText(const std::string& s)
   return replaceAll(replaceAll(s, MainWindow::TEXT_BAR_BREAK, "\n"), MainWindow::TEXT_BAR_INK, ScribbleArea::TEXT_INK_MARK);
 }
 
-// pass the text and cursor of the text edit to the page, if they changed, and take back its corrections
+// number of characters (code points) of UTF-8 text, and the byte offset of the nth
+int MainWindow::countChars(const std::string& s)
+{
+  int n = 0;
+  for(char c : s)
+    if((c & 0xC0) != 0x80) ++n;
+  return n;
+}
+
+static size_t charOffset(const std::string& s, int nth)
+{
+  size_t pos = 0;
+  for(int n = 0; pos < s.size(); ++pos) {
+    if((s[pos] & 0xC0) != 0x80 && n++ == nth) break;
+  }
+  return pos;
+}
+
+// text from outside, for the edit: its line breaks as paragraph signs, no other control characters
+std::string MainWindow::clipToBar(const std::string& s)
+{
+  std::string res;
+  for(size_t ii = 0; ii < s.size(); ++ii) {
+    unsigned char c = s[ii];
+    if(c == '\r' || c == '\n') {
+      res += TEXT_BAR_BREAK;
+      if(c == '\r' && ii + 1 < s.size() && s[ii + 1] == '\n') ++ii;
+    }
+    else if(c == '\t')
+      res += ' ';
+    else if(c >= ' ' && c != 127)
+      res += char(c);
+  }
+  return res;
+}
+
+// the characters selected in the edit: it shows them as a <tspan> of their own
+bool MainWindow::textBarSelection(int* start, int* end) const
+{
+  SvgNode* node = textBarEdit->containerNode()->selectFirst(".textedit-text");
+  if(!node || node->type() != SvgNode::TEXT)
+    return false;
+  int pos = 0;
+  for(SvgTspan* tspan : static_cast<SvgText*>(node)->tspans()) {
+    int len = countChars(tspan->text());
+    if(tspan->hasClass("text-selection") && len > 0) {
+      *start = pos;
+      *end = pos + len;
+      return true;
+    }
+    pos += len;
+  }
+  return false;
+}
+
+// pass the text, cursor and selection of the text edit to the page, if they changed, and take back its
+//  corrections
 void MainWindow::textBarSync()
 {
   std::string s = textBarEdit->text();
   int cursor = textBarEdit->getCursorPos();
-  if(!textArea || (cursor == textBarCursor && s == textBarText))
+  int s0 = -1, s1 = -1;
+  textBarSelection(&s0, &s1);
+  if(!textArea || textBarBusy || (cursor == textBarCursor && s == textBarText && s0 == textBarSel0 && s1 == textBarSel1))
     return;
   textBarText = s;
   textBarCursor = cursor;
-  if(textArea->textUpdate(barToText(s).c_str(), cursor)) {
+  textBarSel0 = s0;
+  textBarSel1 = s1;
+  textBarBusy = true;
+  if(textArea->textUpdate(barToText(s).c_str(), cursor, s0, s1)) {
     textBarText = textToBar(textArea->textCurrent());
     textBarCursor = textArea->textCursor();
+    textBarSel0 = textBarSel1 = -1;
     textBarEdit->setText(textBarText.c_str());
     textBarEdit->setCursorPos(textBarCursor);
   }
+  textBarBusy = false;
+}
+
+// The edit reports its cursor and selection after every change (see PLATFORM_setImeText), also those
+//  made without a key: dragging its handles, Select All.  A change of its text is passed on by textBarSync
+void MainWindow::textBarImeText(const char* text, int selstart, int selend)
+{
+  if(!textArea || textBarBusy || ScribbleApp::gui->currInputWidget != textBarEdit || textBarText != text)
+    return;
+  int s0 = selstart != selend ? std::min(selstart, selend) : -1;
+  int s1 = selstart != selend ? std::max(selstart, selend) : -1;
+  if(selend == textBarCursor && s0 == textBarSel0 && s1 == textBarSel1)
+    return;
+  textBarCursor = selend;
+  textBarSel0 = s0;
+  textBarSel1 = s1;
+  textBarBusy = true;
+  textArea->textUpdate(barToText(textBarText).c_str(), selend, s0, s1);
+  textBarBusy = false;
+}
+
+// put text in the edit in place of its selection, or at its cursor
+void MainWindow::textBarInsert(const std::string& ins)
+{
+  if(!textArea || !textArea->textActive())
+    return;
+  std::string s = textBarEdit->text();
+  int s0 = textBarEdit->getCursorPos(), s1 = s0;
+  textBarSelection(&s0, &s1);
+  size_t p0 = charOffset(s, s0), p1 = charOffset(s, s1);
+  s.replace(p0, p1 - p0, ins);
+  textBarBusy = true;
+  textBarEdit->setText(s.c_str());
+  textBarEdit->setCursorPos(s0 + countChars(ins));
+  textBarBusy = false;
+  textBarSync();
+}
+
+// paste the text of the clipboard at the caret
+void MainWindow::textBarPaste()
+{
+  char* clip = SDL_GetClipboardText();
+  std::string s = clipToBar(clip ? clip : "");
+  SDL_free(clip);
+  if(!s.empty())
+    textBarInsert(s);
+}
+
+// text copied from the edit: with line breaks for its paragraph signs, and without handwritten words
+void MainWindow::textBarFixClipboard()
+{
+  char* clip = SDL_GetClipboardText();
+  std::string s(clip ? clip : "");
+  SDL_free(clip);
+  std::string t = replaceAll(replaceAll(s, TEXT_BAR_BREAK, "\n"), TEXT_BAR_INK, "");
+  if(t != s)
+    SDL_SetClipboardText(t.c_str());
+  app->newClipboard = false;  // this text is newer than what was copied from a page
 }
 
 void MainWindow::textBarBegin(ScribbleArea* area)
@@ -1019,8 +1185,12 @@ void MainWindow::textBarBegin(ScribbleArea* area)
   textArea = area;
   textBarText = textToBar(area->textInitial());
   textBarCursor = area->textInitialCursor();
+  textBarSel0 = textBarSel1 = -1;
+  textBarBusy = true;
+  textBarEdit->setEmptyText("");
   textBarEdit->setText(textBarText.c_str());
   textBarEdit->setCursorPos(textBarCursor);
+  textBarBusy = false;
   textBar->setVisible(true);
   // a press on the page must not take the focus, which would close the keyboard
   for(ScribbleArea* a : app->scribbleAreas)
@@ -1038,7 +1208,11 @@ void MainWindow::textBarEnd()
   textArea = NULL;
   textBarText.clear();
   textBarCursor = 0;
+  textBarSel0 = textBarSel1 = -1;
+  textBarBusy = true;
   textBarEdit->setText("");
+  textBarBusy = false;
+  textBarEdit->setEmptyText(_("Tap the page where the text goes"));
   if(focusedWidget == textBarEdit && area->widget)
     ScribbleApp::gui->setFocused(area->widget);
   textBar->setVisible(app->scribbleMode->getMode() == MODE_TEXT);

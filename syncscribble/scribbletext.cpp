@@ -99,6 +99,7 @@ struct ScribbleArea::TextSession
   int shift = 0;  // lines by which the first line is moved (empty line above removed)
   int tailExtra = 0;  // lines by which content below is moved in addition (empty line below removed)
   bool emptyAbove = false, emptyBelow = false;  // such lines exist
+  bool drawingAbove = false;  // the line above is one of a drawing
   Dim firstLeft = 0;  // left edge of the first line
   Dim anchorLeft = 0;  // left edge of the line that starts at anchorPos: the empty line that was tapped
   long anchorPos = -1;
@@ -123,6 +124,8 @@ struct ScribbleArea::TextSession
   int initialCursor = 0;
   int endLine = 0;
   Rect caretRect;
+  int selStart = 0, selEnd = 0;  // selected characters: [selStart, selEnd)
+  Rect selRect;  // area drawn for them
   Element* pilcrow = NULL;
 
   Dim rightLimit() const { return label ? MAX_DIM : page->width() - 0.5*minWordGap; }
@@ -534,7 +537,9 @@ Element* ScribbleArea::textWordAt(Point pos, bool* after) const
 }
 
 // start typing at pos: read the lines around it and place the caret at the nearest position
-bool ScribbleArea::textBegin(Point pos)
+// start typing at pos; place: 0 for the position nearest to pos, -1 for the start and 1 for the end of
+//  the line of pos
+bool ScribbleArea::textBegin(Point pos, int place)
 {
   textEnd(true);
   Page* page = currPage;
@@ -589,6 +594,7 @@ bool ScribbleArea::textBegin(Point pos)
     while(lines.count(last + 1) && !drawing.count(last + 1)) ++last;
     ts->emptyAbove = first > 0 && !lines.count(first - 1) && !drawing.count(first - 1);
     ts->emptyBelow = !lines.count(last + 1) && !drawing.count(last + 1);
+    ts->drawingAbove = drawing.count(first - 1) > 0;
   }
   ts->firstLine = first;
   ts->lastLine = last;
@@ -746,6 +752,8 @@ bool ScribbleArea::textBegin(Point pos)
   Dim bestdist = MAX_DIM;
   for(size_t ii = 0; ii < ts->carets.size(); ++ii) {
     Dim d = std::abs(ts->carets[ii].x - pos.x) + (ts->carets[ii].line == tapline ? 0 : 1E6);
+    if(place != 0 && !ts->label && ts->carets[ii].line == tapline)
+      d = place < 0 ? Dim(ii) : -Dim(ii);  // first or last position in the line
     if(d < bestdist) {
       best = int(ii);
       bestdist = d;
@@ -755,7 +763,7 @@ bool ScribbleArea::textBegin(Point pos)
   // a tap well beyond the end of a line: spaces up to there, so that typing starts at the tap
   const TextSession::CaretPos c = ts->carets[best];
   bool lineend = size_t(best) + 1 == ts->carets.size() || ts->carets[best+1].line != c.line;
-  if(!ts->label && ts->anchorPos < 0 && lineend && pos.x - c.x > 2*yruling) {
+  if(!ts->label && place == 0 && ts->anchorPos < 0 && lineend && pos.x - c.x > 2*yruling) {
     size_t at = byteOffset(text, best);
     Word* before = NULL;
     for(auto& w : ts->words)
@@ -817,6 +825,18 @@ void ScribbleArea::textRefresh(bool layout)
     growPage(bbox, 0, -1, true);
 
   ts->cursor = std::max(0, std::min(ts->cursor, int(ts->carets.size()) - 1));
+  // the selection: the lines it covers, from its first to its last position
+  if(ts->selRect.isValid())
+    scribbleDoc->updateCurrStroke(ts->selRect);
+  ts->selRect = Rect();
+  ts->selEnd = std::min(ts->selEnd, int(ts->carets.size()) - 1);
+  if(ts->selEnd > ts->selStart) {
+    const TextSession::CaretPos& s0 = ts->carets[ts->selStart];
+    const TextSession::CaretPos& s1 = ts->carets[ts->selEnd];
+    ts->selRect = Rect::ltrb(s0.line == s1.line ? s0.x : 0, page->getYforLine(s0.line),
+        s0.line == s1.line ? s1.x : page->width(), page->getYforLine(s1.line) + yruling).pad(2);
+    scribbleDoc->updateCurrStroke(ts->selRect);
+  }
   const TextSession::CaretPos& c = ts->carets[ts->cursor];
   Dim linetop = page->getYforLine(c.line);
   ts->caretRect = Rect::ltrb(c.x - 1, linetop + 0.12*yruling, c.x + 1, linetop + 0.96*yruling);
@@ -834,9 +854,10 @@ void ScribbleArea::textRefresh(bool layout)
   scribbleDoc->doRefresh();
 }
 
-// set the text of the session and the cursor (number of code points before it); returns true if they
-//  were not taken as given: see textCurrent(), textCursor()
-bool ScribbleArea::textUpdate(const char* text, int cursor)
+// set the text of the session, the cursor (number of code points before it) and the selected characters
+//  [selstart, selend), none if selend <= selstart; returns true if text and cursor were not taken as
+//  given: see textCurrent(), textCursor()
+bool ScribbleArea::textUpdate(const char* text, int cursor, int selstart, int selend)
 {
   TextSession* ts = textSession;
   if(!ts)
@@ -852,8 +873,21 @@ bool ScribbleArea::textUpdate(const char* text, int cursor)
   int ncarets = textchanged ? countChars(ts->text, ts->text.size()) + 1 : int(ts->carets.size());
   corrected = corrected || cursor < 0 || cursor >= ncarets;
   ts->cursor = std::max(0, std::min(cursor, ncarets - 1));
+  bool sel = !corrected && selstart >= 0 && selend > selstart;
+  ts->selStart = sel ? selstart : 0;
+  ts->selEnd = sel ? std::min(selend, ncarets - 1) : 0;
   textRefresh(textchanged);
   return corrected;
+}
+
+// the selected characters; false if there are none
+bool ScribbleArea::textSelection(int* start, int* end) const
+{
+  if(!textSession || textSession->selEnd <= textSession->selStart)
+    return false;
+  *start = textSession->selStart;
+  *end = textSession->selEnd;
+  return true;
 }
 
 // Up or down: returns the cursor for the line above (dir = -1) or below (1) the caret.  If that line is
@@ -874,31 +908,55 @@ int ScribbleArea::textMoveLine(int dir)
   if(best >= 0)
     return best;
   Point p(c.x, ts->page->getYforLine(c.line + dir) + yruling/2);
-  if(ts->label || p.y < 0 || p.y > ts->page->height())
+  if(p.y < 0 || p.y > ts->page->height())
     return ts->cursor;
   textEnd(true);
   textBegin(p);
   return -1;
 }
 
-// Backspace at the start of the text of the session (dir = -1) or delete at its end (1): remove the empty
-//  line above or below, if there is one.  The session is ended and one is started at the caret, which
-//  may now include the lines beyond.  Returns false if nothing was done
-bool ScribbleArea::textEdgeKey(int dir)
+// A key at the start of the text of the session (dir = -1) or at its end (1), where the text edit has
+//  nothing to do.  The lines beyond are not part of the session, so it is ended and one is started there.
+// With remove (Backspace, Delete), a blank line is removed: the one above or below, or the one of the
+//  caret, and what is below moves up; without (Left, Right), and if there is no blank line to remove,
+//  the caret goes to the end of the line above or the start of the line below.
+// Returns false if nothing was done
+bool ScribbleArea::textEdgeMove(int dir, bool remove)
 {
   TextSession* ts = textSession;
-  if(!ts || ts->label || !(dir < 0 ? ts->emptyAbove : ts->emptyBelow))
+  if(!ts)
     return false;
-  if(dir < 0)
-    ts->shift -= 1;
-  else
-    ts->tailExtra -= 1;
-  textRefresh(true);
+  Page* page = ts->page;
+  const Dim yruling = page->yruling(true);
   const TextSession::CaretPos c = ts->carets[ts->cursor];
-  Point p(c.x, ts->page->getYforLine(c.line) + ts->page->yruling(true)/2);
+  const bool blank = ts->words.empty() && !ts->label;  // the caret is on a blank line
+  const Dim left = blank ? c.x : ts->firstLeft;
+  const Dim ynext = page->getYforLine(c.line + dir) + yruling/2;
+  const bool hasnext = ynext > 0 && ynext < page->height();
+  if(remove && !ts->label && (dir < 0 ? ts->emptyAbove : ts->emptyBelow)) {
+    // the blank line beyond
+    if(dir < 0)
+      ts->shift -= 1;
+    else
+      ts->tailExtra -= 1;
+    textRefresh(true);
+    const TextSession::CaretPos c1 = ts->carets[ts->cursor];
+    textEnd(true);
+    return textBegin(Point(c1.x, page->getYforLine(c1.line) + yruling/2), blank ? 0 : dir);
+  }
+  if(remove && blank && ts->tail && ts->tail->count() > 0 && !(dir < 0 && ts->drawingAbove)) {
+    // the blank line of the caret
+    if(dir < 0 && !hasnext)
+      return false;
+    ts->tailExtra -= 1;
+    textRefresh(true);
+    textEnd(true);
+    return dir < 0 ? textBegin(Point(left, ynext), 1) : textBegin(Point(left, ynext - yruling), -1);
+  }
+  if(!hasnext || (remove && dir > 0))
+    return false;
   textEnd(true);
-  textBegin(p);
-  return true;
+  return textBegin(Point(left, ynext), -dir);
 }
 
 // end the session, making its changes in the page as one undo step
@@ -978,6 +1036,21 @@ void ScribbleArea::textDrawCaret(Painter* painter)
   if(!ts || ts->page != currPage)
     return;
   const Dim yruling = ts->page->yruling(true);
+  // the selected characters: in each line, from the first to the last of their positions
+  for(int ii = ts->selStart; ii < ts->selEnd && ts->selEnd < int(ts->carets.size());) {
+    const int line = ts->carets[ii].line;
+    Dim x0 = ts->carets[ii].x, x1 = x0;
+    int jj = ii;
+    for(; jj + 1 <= ts->selEnd && ts->carets[jj + 1].line == line; ++jj) {
+      x0 = std::min(x0, ts->carets[jj + 1].x);
+      x1 = std::max(x1, ts->carets[jj + 1].x);
+    }
+    if(jj < ts->selEnd)
+      x1 += ts->spaceW;  // the end of the line is selected too
+    Dim top = ts->page->getYforLine(line);
+    painter->fillRect(Rect::ltrb(x0, top + 0.08*yruling, x1, top + yruling), Color(0, 120, 255, 70));
+    ii = jj + 1;
+  }
   for(auto& w : ts->words) {
     if(w->preview)
       SvgPainter(painter).drawNode(w->preview->node);

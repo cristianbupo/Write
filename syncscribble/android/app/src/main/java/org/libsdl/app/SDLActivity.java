@@ -1746,6 +1746,20 @@ class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         return false;
     }
 
+    // Wheel of a mouse and scrolling on a touchpad (the generic motion listener of SDL is not used here):
+    //  the pointer position first, so that the wheel goes to what is under it
+    @Override
+    public boolean onGenericMotionEvent(MotionEvent event) {
+        if ((event.getSource() & InputDevice.SOURCE_CLASS_POINTER) != 0
+                && event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
+            SDLActivity.onNativeMouse(0, MotionEvent.ACTION_HOVER_MOVE, event.getX(0), event.getY(0), false);
+            SDLActivity.onNativeMouse(0, MotionEvent.ACTION_SCROLL,
+                    event.getAxisValue(MotionEvent.AXIS_HSCROLL, 0), event.getAxisValue(MotionEvent.AXIS_VSCROLL, 0), false);
+            return true;
+        }
+        return super.onGenericMotionEvent(event);
+    }
+
     // Touch events
     @Override
     public boolean onTouch(View v, MotionEvent event) {
@@ -2054,6 +2068,40 @@ class SDLInputConnection extends BaseInputConnection {
     @Override
     public boolean commitText(CharSequence text, int newCursorPosition) {
 
+        // Text with line breaks or longer than a text event of SDL holds (31 bytes), as pasted from the
+        //  clipboard of the keyboard: sent in pieces, with the Return key for each line break (a line
+        //  feed has no key of its own, a carriage return has)
+        boolean multiline = false;
+        for (int i = 0; i < text.length(); i++) {
+            if (text.charAt(i) == '\n' || text.charAt(i) == '\r') {
+                multiline = true;
+            }
+        }
+        if (multiline || text.length() > COMMIT_PIECE_CHARS) {
+            int start = 0;
+            for (int i = 0; i <= text.length(); i++) {
+                char c = i < text.length() ? text.charAt(i) : '\n';
+                boolean linebreak = c == '\n' || c == '\r';
+                boolean full = i - start >= COMMIT_PIECE_CHARS && !Character.isLowSurrogate(c);
+                if ((linebreak || full) && i > start) {
+                    // a tab would be sent as the Tab key, which moves the focus
+                    String piece = text.subSequence(start, i).toString().replace('\t', ' ');
+                    for (int j = 0; j < piece.length(); j++) {
+                        nativeGenerateScancodeForUnichar(piece.charAt(j));
+                    }
+                    SDLInputConnection.nativeCommitText(piece, 1);
+                    start = i;
+                }
+                if (linebreak && i < text.length()) {
+                    if (!(c == '\n' && i > 0 && text.charAt(i - 1) == '\r')) {
+                        nativeGenerateScancodeForUnichar('\r');
+                    }
+                    start = i + 1;
+                }
+            }
+            return super.commitText(text, newCursorPosition);
+        }
+
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
             nativeGenerateScancodeForUnichar(c);
@@ -2063,6 +2111,9 @@ class SDLInputConnection extends BaseInputConnection {
 
         return super.commitText(text, newCursorPosition);
     }
+
+    // characters of a piece of committed text: at most 30 bytes in UTF-8
+    private static final int COMMIT_PIECE_CHARS = 10;
 
     @Override
     public boolean setComposingText(CharSequence text, int newCursorPosition) {

@@ -1194,11 +1194,44 @@ void ScribbleApp::setClipboard(Clipboard* cb, const Page* srcpage, int flags)
 }
 
 // this is needed to get reasonable behavior w/ iOS split-screen since clipboard notifications don't work
+// Text of the clipboard to paste as typed text; text that starts as markup is left to be loaded as a
+//  drawing (what Write itself copies is SVG)
+bool ScribbleApp::isPlainText(const char* cliptext)
+{
+  StringRef clipref = StringRef(cliptext ? cliptext : "").trimL();
+  return !clipref.isEmpty() && !clipref.startsWith("<");
+}
+
 void ScribbleApp::pasteClipboard()
 {
+  // plain text is pasted as typed text at the caret, unless something was copied here since (a copy
+  //  made in Write goes to the system clipboard only when needed there)
+  char* cliptext = SDL_GetClipboardText();
+  bool plaintext = !newClipboard && isPlainText(cliptext);
+  SDL_free(cliptext);
+  if(plaintext) {
+    if(win->textArea && win->textArea->textActive())
+      win->textBarPaste();
+    else if(scribbleMode->getMode() != MODE_TEXT)
+      setMode(MODE_TEXT);  // the typing bar now asks for a tap on the page
+    return;
+  }
   if(clipboardSerial != systemClipboardSerial())  // false on Linux since clipboardSerial is always -1
     loadClipboard();
   doCommand(ID_PASTE);
+}
+
+// popup of a long press on the page with the text tool; pos is in the window
+void ScribbleApp::showTextPopup(Point pos)
+{
+  gui->showContextMenu(win->textPopup, pos, NULL, false);
+}
+
+// the text edit that has the keyboard reports its text and selection
+void ScribbleApp::imeTextChanged(const char* text, int selstart, int selend)
+{
+  if(win)
+    win->textBarImeText(text, selstart, selend);
 }
 
 /// openURL ///
@@ -2225,7 +2258,8 @@ void ScribbleApp::about()
   static const int major = (ver/10000) % 100;
   messageBox(Info, _("About Write"),
       //fstring("Write v%d.%d.%d\nBuild ID: ", major, minor, maint) + PPVALUE_TO_STRING(SCRIBBLE_REV_NUMBER)
-      fstring("Write %d\nBuild ID: ", major) + PPVALUE_TO_STRING(SCRIBBLE_REV_NUMBER)
+      // the fork has its own version; keep in step with versionName in android/app/build.gradle
+      fstring("Write Typed 1.0 beta 3 (a fork of Write %d for typed text)\nBuild ID: ", major) + PPVALUE_TO_STRING(SCRIBBLE_REV_NUMBER)
       + "; " + __DATE__ + (IS_DEBUG ? " DEBUG" : "") +
       "\nCreated by: Stylus Labs\nhttp://www.styluslabs.com"
       "\nsupport@styluslabs.com\n\nWrite is a word processor for handwriting."
