@@ -14,8 +14,6 @@ const char* Element::FLAT_PEN_CLASS = "write-flat-pen";
 const char* Element::ROUND_PEN_CLASS = "write-round-pen";
 const char* Element::CHISEL_PEN_CLASS = "write-chisel-pen";
 const char* Element::TEXT_WORD_CLASS = "write-text";
-// words typed in one editing session share a run id; a run is edited as one text box
-const char* Element::TEXT_RUN_ATTR = "__run";
 // nominal width of the space between two typed words, in em (used where words from different lines meet)
 const Dim Element::TEXT_SPACE_EM = 0.28;
 

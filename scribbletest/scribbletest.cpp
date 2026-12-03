@@ -215,7 +215,10 @@ void ScribbleTest::runAll(bool runsynctest)
     &ScribbleTest::synctest01,
     &ScribbleTest::test17,
     &ScribbleTest::test18,
-    &ScribbleTest::test19
+    &ScribbleTest::test19,
+    &ScribbleTest::test20,
+    &ScribbleTest::test21,
+    &ScribbleTest::test22
   };
   unsigned int totaltests = sizeof(tests)/sizeof(tests[0]);
   unsigned int synconlytest = 16;  // synctest01 is for sync only
@@ -1499,34 +1502,153 @@ void ScribbleTest::typeKey(int key)
   ScribbleApp::gui->sdlEvent(&event);
 }
 
-// typed text in a document saved by this version: the runs of test 17, edited with the keyboard
+// report a failed check of a typed text test
+void ScribbleTest::expect(bool ok, const char* what)
+{
+  if(!ok)
+    SCRIBBLE_LOG("ScribbleTest: FAILED: %s; text '%s', cursor %d, layout error %g\n", what,
+        scribbleArea->textCurrent().c_str(), scribbleArea->textCursor(), scribbleArea->textLayoutError());
+}
+
+// a session was started, and reading the page for it moved nothing
+void ScribbleTest::expectOpen(const char* what)
+{
+  expect(scribbleArea->textActive() && scribbleArea->textLayoutError() < 0.5, what);
+}
+
+// placing the caret there and ending the session without typing changes nothing in the document
+void ScribbleTest::expectUntouched(Point pos, const char* what)
+{
+  auto dirty = [this](){
+    int n = scribbleDoc->document->dirtyCount;
+    for(Page* p : scribbleDoc->document->pages)
+      n += p->dirtyCount;
+    return n;
+  };
+  int before = dirty();
+  tap(pos);
+  expectOpen(what);
+  scribbleArea->textEnd();
+  expect(dirty() == before && !scribbleArea->textActive(), what);
+}
+
+// type at the caret, without the text bar
+void ScribbleTest::insertText(const char* s)
+{
+  std::string text = scribbleArea->textCurrent();
+  int cursor = scribbleArea->textCursor();
+  size_t pos = 0;
+  for(int n = 0; pos < text.size(); ++pos) {
+    if((text[pos] & 0xC0) != 0x80 && n++ == cursor) break;
+  }
+  int nchars = 0;
+  for(const char* c = s; *c; ++c)
+    if((*c & 0xC0) != 0x80) ++nchars;
+  text.insert(pos, s);
+  scribbleArea->textUpdate(text.c_str(), cursor + nchars);
+}
+
+// backspace at the caret, without the text bar
+void ScribbleTest::backspace(int n)
+{
+  for(; n > 0; --n) {
+    std::string text = scribbleArea->textCurrent();
+    int cursor = scribbleArea->textCursor();
+    if(cursor <= 0) {
+      scribbleArea->textEdgeKey(-1);
+      continue;
+    }
+    size_t end = 0;
+    for(int k = 0; end < text.size(); ++end) {
+      if((text[end] & 0xC0) != 0x80 && k++ == cursor) break;
+    }
+    size_t start = end - 1;
+    while(start > 0 && (text[start] & 0xC0) == 0x80) --start;
+    text.erase(start, end - start);
+    scribbleArea->textUpdate(text.c_str(), cursor - 1);
+  }
+}
+
+// text of the session with each run of spaces as one space
+std::string ScribbleTest::flowText()
+{
+  std::string s = scribbleArea->textCurrent(), res;
+  for(char c : s) {
+    if(c != ' ' || res.empty() || res.back() != ' ')
+      res.push_back(c);
+  }
+  return res;
+}
+
+// place the caret before (or after) the nth handwritten word of the session
+void ScribbleTest::caretAtInk(int nth, bool after)
+{
+  std::string s = scribbleArea->textCurrent();
+  size_t pos = 0;
+  for(int n = 0; n <= nth && pos != std::string::npos; ++n)
+    pos = s.find(ScribbleArea::TEXT_INK_MARK, n > 0 ? pos + 1 : 0);
+  int cursor = 0;
+  for(size_t ii = 0; ii < pos && ii < s.size(); ++ii)
+    if((s[ii] & 0xC0) != 0x80) ++cursor;
+  scribbleArea->textUpdate(s.c_str(), cursor + (after ? 1 : 0));
+}
+
+int ScribbleTest::countStrokes()
+{
+  int n = 0;
+  for(Element* s : scribbleArea->currPage->children())
+    if(s->isPathElement()) ++n;
+  return n;
+}
+
+// typed text in a document saved by this version: the text of test 17, edited with the keyboard
 void ScribbleTest::test18()
 {
   scribbleArea->gotoPos(0, Point(0,0));
   scribbleMode->setMode(MODE_TEXT);
-  // caret after the last word of a run
+  // caret after the last word of the text
   Point pos = typedWordPos("page");
   tap(pos + Point(30, 0));
+  expectOpen("test 18: open saved text");
   std::string text = scribbleArea->textInitial();
-  if(!StringRef(text).endsWith("at the right edge of the page") || scribbleArea->textInitialCursor() != int(text.size()))
-    SCRIBBLE_LOG("ScribbleTest: text of typed run is '%s', cursor %d", text.c_str(), scribbleArea->textInitialCursor());
+  expect(StringRef(text).endsWith("at the right edge of the page") && scribbleArea->textInitialCursor() == int(text.size()),
+      "test 18: text read, caret at its end");
   typeText(" as");
   typeText(" before");
   typeKey(SDLK_BACKSPACE);
   typeKey(SDLK_LEFT);
   typeText("X");
   snap("test18_a_keys");
-  // Enter: the rest of the text goes to a new line; Escape ends typing
+  // Enter: the rest of the text goes to a new line, in the same text
   typeKey(SDLK_HOME);
   for(int ii = 0; ii < 16; ++ii)
     typeKey(SDLK_RIGHT);
   typeKey(SDLK_RETURN);
   typeText("And ");
+  expect(scribbleArea->textCurrent().find("\nAnd ") != std::string::npos, "test 18: Enter makes a new line in the text");
   snap("test18_b_enter");
+  // Up: the caret goes to the line above
+  typeKey(SDLK_UP);
+  typeText("up");
+  expect(scribbleArea->textCurrent().find("up") < scribbleArea->textCurrent().find("\nAnd "), "test 18: Up moves the caret a line up");
+  // Escape ends typing
   typeKey(SDLK_ESCAPE);
-  if(scribbleArea->textActive())
-    SCRIBBLE_LOG("ScribbleTest: text session still active");
+  expect(!scribbleArea->textActive(), "test 18: Escape ends the session");
   snap("test18_c_done");
+  // a word typed two lines below is a text of its own; Backspace at its start removes the empty line
+  //  between, which connects the two, and once more joins the lines with a space
+  Point last = typedWordPos("befoXr");
+  tap(Point(last.x, last.y + 80));
+  typeText("tail");
+  expect(scribbleArea->textCurrent() == "tail", "test 18: a text of its own two lines below");
+  typeKey(SDLK_HOME);
+  typeKey(SDLK_BACKSPACE);
+  expect(StringRef(scribbleArea->textCurrent()).endsWith("befoXr\ntail"), "test 18: Backspace removes the empty line above");
+  typeKey(SDLK_BACKSPACE);
+  expect(StringRef(scribbleArea->textCurrent()).endsWith("befoXr tail"), "test 18: Backspace joins two lines with a space");
+  typeKey(SDLK_ESCAPE);
+  expectUntouched(typedWordPos("tail"), "test 18: open and close");
+  snap("test18_d_joined");
 }
 
 // typed text added to a document of a previous version: the output of test 7 (handwriting only)
@@ -1534,6 +1656,9 @@ void ScribbleTest::test19()
 {
   scribbleArea->gotoPos(0, Point(0,0));
   scribbleMode->setMode(MODE_TEXT);
+  // placing the caret in old handwriting moves nothing
+  expectUntouched(Point(300, 220), "test 19: open and close old handwriting");
+  expectUntouched(Point(130, 180), "test 19: open and close old handwriting (2)");
   tap(Point(130, 380));
   typeText("Typed below old handwriting,");
   typeKey(SDLK_RETURN);
@@ -1574,23 +1699,30 @@ void ScribbleTest::test17()
 
   // edit that text: tap a word; the longer text wraps
   tap(typedWordPos("sit"));
-  if(scribbleArea->textInitial() != "Typed words sit on the ruled lines")
-    SCRIBBLE_LOG("ScribbleTest: text of typed run is '%s'", scribbleArea->textInitial().c_str());
+  expectOpen("test 17: open a typed line");
+  expect(scribbleArea->textInitial() == "Typed words sit on the ruled lines", "test 17: text of a typed line");
   scribbleArea->textUpdate("Typed words now sit on the ruled lines, and wrap at the right edge of the page", 15);
   snap("test17_c_editing");
   scribbleArea->textEnd();
 
-  // Enter at the end of the text starts a new line with a new run
+  // the wrapped lines are read as one paragraph; Enter at its end starts a new line in the same text
   Point lastword = typedWordPos("page");
   tap(lastword + Point(30, 0));
-  scribbleArea->textNewLine(scribbleArea->textInitial().c_str(), 1000);
-  scribbleArea->textUpdate("A new line.", 11);
+  expectOpen("test 17: open a wrapped paragraph");
+  expect(scribbleArea->textInitial() == "Typed words now sit on the ruled lines, and wrap at the right edge of the page",
+      "test 17: a wrap is read as a space");
+  insertText("\nA new line.");
   scribbleArea->textEnd();
   snap("test17_d_newline");
+  tap(typedWordPos("new"));
+  expectOpen("test 17: open two paragraphs");
+  expect(StringRef(scribbleArea->textInitial()).endsWith("of the page\nA new line."), "test 17: a paragraph end is read as a new line");
+  scribbleArea->textEnd();
 
   // type between two handwritten words: the handwriting is pushed along, and wraps
   tap(Point(228, 180));
-  scribbleArea->textUpdate("typing between handwritten words pushes them", 44);
+  expectOpen("test 17: open handwriting");
+  insertText("typing between handwritten words pushes them");
   snap("test17_e_insert");
   scribbleArea->textEnd();
   undo();
@@ -1606,12 +1738,215 @@ void ScribbleTest::test17()
   ie(0, 0, 0, pen, release);
   snap("test17_g_reflow");
 
-  // delete a typed run by emptying it
+  // delete the last paragraph
   scribbleMode->setMode(MODE_TEXT);
   tap(typedWordPos("new"));
-  scribbleArea->textUpdate("", 0);
+  expectOpen("test 17: open reflowed text");
+  // (the reflow of the insert space tool has joined it to the line before)
+  std::string text = scribbleArea->textInitial();
+  expect(text.rfind(" A new line.") != std::string::npos, "test 17: the last sentence after the reflow");
+  text.erase(std::min(text.size(), text.rfind(" A new line.")));
+  scribbleArea->textUpdate(text.c_str(), 0);
   scribbleArea->textEnd();
   snap("test17_h_deleted");
+}
+
+// typed and handwritten words in one flow
+void ScribbleTest::test20()
+{
+  scribbleArea->gotoPos(0, Point(0,0));
+  PageProperties props(560, 800, 0, 40, 100);
+  scribbleDoc->setPageProperties(&props, false, true, false);
+  // two short lines of "handwriting", each of 2 words with 4 strokes
+  for(int line = 0; line < 2; ++line) {
+    for(int offset = 15; offset < 280; offset += 139) {
+      for(int ii = 0; ii < 4; ++ii)
+        s1(offset + 30*ii, 40*line);
+    }
+  }
+  const int nstrokes = countStrokes();
+  const std::string mark = ScribbleArea::TEXT_INK_MARK;
+  const std::string twolines = mark + " " + mark + "\n" + mark + " " + mark;
+  scribbleMode->setMode(MODE_TEXT);
+
+  // the two lines are two paragraphs of handwritten words; typing before them pushes them to the next lines
+  tap(Point(90, 180));
+  expectOpen("test 20: open handwriting");
+  expect(flowText() == twolines, "test 20: handwriting read as words");
+  expect(scribbleArea->textInitialCursor() == 0, "test 20: caret before the first word");
+  insertText("Typing here pushes the handwriting ");
+  snap("test20_a_push");
+  scribbleArea->textEnd();
+  expectUntouched(typedWordPos("pushes"), "test 20: open and close typed and handwritten words");
+  // deleting it pulls them back
+  tap(typedWordPos("Typing") - Point(40, 0));
+  expectOpen("test 20: open pushed handwriting");
+  std::string text = scribbleArea->textInitial();
+  text.erase(0, text.find(mark));
+  scribbleArea->textUpdate(text.c_str(), 0);
+  snap("test20_b_pull");
+  scribbleArea->textEnd();
+  tap(Point(90, 180));
+  expectOpen("test 20: open pulled back handwriting");
+  expect(flowText() == twolines, "test 20: handwriting back on two lines");
+
+  // backspace after a handwritten word deletes it; undo brings it back
+  caretAtInk(1, true);
+  backspace(1);
+  scribbleArea->textEnd();
+  expect(countStrokes() == nstrokes - 4, "test 20: backspace deletes a handwritten word");
+  snap("test20_c_deleted");
+  undo();
+  expect(countStrokes() == nstrokes, "test 20: undo restores the handwritten word");
+
+  // Enter between two handwritten words, then backspace: split and joined again
+  tap(Point(90, 180));
+  caretAtInk(1, false);
+  insertText("\n");
+  expect(flowText() == mark + " \n" + mark + "\n" + mark + " " + mark, "test 20: split");
+  snap("test20_d_split");
+  backspace(1);
+  expect(flowText() == twolines, "test 20: split and joined");
+  scribbleArea->textEnd();
+
+  // two typed lines moved apart with the insert space tool are two texts
+  tap(Point(130, 420));
+  insertText("first line\nsecond line");
+  scribbleArea->textEnd();
+  scribbleMode->setMode(MODE_INSSPACERULED);
+  Point p = toScreen(typedWordPos("second") - Point(40, 0));
+  ie(p.x, p.y, 0, pen, press);
+  ie(p.x, p.y + 40, 0, pen);
+  ie(p.x, p.y + 80, 0, pen);
+  ie(0, 0, 0, pen, release);
+  scribbleMode->setMode(MODE_TEXT);
+  tap(typedWordPos("first"));
+  expectOpen("test 20: open the first of two lines moved apart");
+  expect(scribbleArea->textInitial() == "first line", "test 20: lines moved apart are not connected");
+  tap(typedWordPos("second") - Point(40, 0));
+  expectOpen("test 20: open the second of two lines moved apart");
+  expect(scribbleArea->textInitial() == "second line", "test 20: lines moved apart are not connected (2)");
+  // and connected again when the empty lines between them are removed
+  backspace(1);
+  backspace(1);
+  expect(scribbleArea->textActive() && scribbleArea->textCurrent() == "first line\nsecond line", "test 20: lines pulled back together");
+  scribbleArea->textEnd();
+  snap("test20_e_done");
+}
+
+// the text tool with a finger and with the mouse
+void ScribbleTest::test21()
+{
+  scribbleArea->gotoPos(0, Point(0,0));
+  PageProperties props(560, 800, 0, 40, 100);
+  scribbleDoc->setPageProperties(&props, false, true, false);
+  ScribbleInput* input = scribbleArea->scribbleInput.get();
+  const inputmode_t touchmode = input->singleTouchMode, mousemode = input->mouseMode;
+  input->singleTouchMode = INPUTMODE_PAN;
+  input->mouseMode = INPUTMODE_PAN;
+  scribbleMode->setMode(MODE_TEXT);
+
+  // a finger tap places the caret
+  Point p = toScreen(Point(130, 220));
+  ie(p.x, p.y, 1, INPUTSOURCE_TOUCH, press);
+  ie(p.x, p.y, 1, INPUTSOURCE_TOUCH, release);
+  expect(scribbleArea->textActive(), "test 21: finger tap starts typing");
+  insertText("typed after a finger tap");
+  scribbleArea->textEnd();
+  // a finger drag pans
+  Point corner = scribbleArea->screenToDim(Point(0, 0));
+  ie(p.x, p.y + 100, 1, INPUTSOURCE_TOUCH, press);
+  ie(p.x, p.y + 60, 1, INPUTSOURCE_TOUCH);
+  ie(p.x, p.y + 20, 1, INPUTSOURCE_TOUCH);
+  ie(p.x, p.y + 20, 1, INPUTSOURCE_TOUCH, release);
+  expect(!scribbleArea->textActive(), "test 21: finger drag does not start typing");
+  expect(scribbleArea->screenToDim(Point(0, 0)).y > corner.y + 20, "test 21: finger drag pans");
+  scribbleArea->gotoPos(0, Point(0,0));
+  // a mouse click places the caret, here in the text typed before
+  p = toScreen(typedWordPos("finger"));
+  ie(p.x, p.y, 1, INPUTSOURCE_MOUSE, press);
+  ie(p.x, p.y, 1, INPUTSOURCE_MOUSE, release);
+  expectOpen("test 21: mouse click starts typing");
+  expect(scribbleArea->textInitial() == "typed after a finger tap", "test 21: mouse click opens the text there");
+  scribbleArea->textUpdate("typed after a finger tap and a mouse click", 42);
+  scribbleArea->textEnd();
+  input->singleTouchMode = touchmode;
+  input->mouseMode = mousemode;
+  scribbleMode->setMode(MODE_STROKE);
+  snap("test21_done");
+}
+
+// joining lines, and drawings
+void ScribbleTest::test22()
+{
+  scribbleArea->gotoPos(0, Point(0,0));
+  PageProperties props(560, 800, 0, 40, 100);
+  scribbleDoc->setPageProperties(&props, false, true, false);
+  scribbleMode->setMode(MODE_TEXT);
+
+  // backspace at the start of a line joins it to the one above with a space
+  tap(Point(130, 100));
+  insertText("alpha beta\ngamma delta");
+  scribbleArea->textUpdate(scribbleArea->textCurrent().c_str(), 11);  // before gamma
+  backspace(1);
+  expect(scribbleArea->textCurrent() == "alpha beta gamma delta" && scribbleArea->textCursor() == 10, "test 22: joined lines keep a space");
+  scribbleArea->textEnd();
+
+  // at the start of a wrapped line, backspace only moves the caret to the end of the line above
+  tap(Point(130, 180));
+  insertText("a line of typed words long enough to wrap around to the next line of the page");
+  scribbleArea->textEnd();
+  Point second = typedWordPos("next");
+  for(Element* s : scribbleArea->currPage->children()) {
+    // first word of the second line
+    if(s->isTextWord() && std::abs(s->bbox().center().y - second.y) < 10 && s->bbox().center().x < second.x)
+      second = s->bbox().center();
+  }
+  tap(Point(second.x - 400, second.y));
+  expectOpen("test 22: open a wrapped paragraph");
+  std::string text = scribbleArea->textCurrent();
+  int cursor = scribbleArea->textCursor();
+  backspace(1);
+  expect(scribbleArea->textCurrent() == text && scribbleArea->textCursor() == cursor - 1, "test 22: backspace at a wrap moves the caret only");
+  scribbleArea->textEnd();
+  snap("test22_a_joins");
+
+  // a drawing: a stroke three lines tall
+  scribbleMode->setMode(MODE_STROKE);
+  Point d = toScreen(Point(200, 410));
+  ie(d.x, d.y, 0, pen, press);
+  ie(d.x + 150, d.y + 60, 0, pen);
+  ie(d.x, d.y + 120, 0, pen);
+  ie(d.x + 150, d.y + 120, 0, pen);
+  ie(0, 0, 0, pen, release);
+  Element* drawing = NULL;
+  for(Element* s : scribbleArea->currPage->children())
+    if(s->isPathElement()) drawing = s;
+  Rect drawn = drawing ? drawing->bbox() : Rect();
+  scribbleMode->setMode(MODE_TEXT);
+  // text typed on the line above it does not flow into it: it moves down, whole
+  tap(Point(130, 380));
+  insertText("text above a drawing that is long enough to need a second line for its last words");
+  scribbleArea->textEnd();
+  Rect moved = drawing ? drawing->bbox() : Rect();
+  Dim dy = moved.top - drawn.top;
+  expect(drawing && std::abs(moved.left - drawn.left) < 0.5 && dy > 39 && std::abs(dy - 40*std::round(dy/40)) < 0.5
+      && std::abs(moved.width() - drawn.width()) < 0.5, "test 22: a drawing moves down whole");
+  // text typed on a line of the drawing is a label: one line, and nothing else moves
+  tap(Point(380, moved.center().y));
+  expect(scribbleArea->textActive() && scribbleArea->textInitial().empty(), "test 22: a label starts empty");
+  expect(scribbleArea->textUpdate("label\n", 6) && scribbleArea->textCurrent() == "label", "test 22: a label has one line");
+  insertText(" of the drawing, as long as needed");
+  scribbleArea->textEnd();
+  expect(drawing && drawing->bbox() == moved, "test 22: a label moves nothing");
+  tap(typedWordPos("label"));
+  expectOpen("test 22: open a label");
+  expect(scribbleArea->textInitial() == "label of the drawing, as long as needed", "test 22: a label is read alone");
+  scribbleArea->textEnd();
+  expectUntouched(typedWordPos("drawing"), "test 22: open and close the text above a drawing");
+  expectUntouched(typedWordPos("wrap"), "test 22: open and close a wrapped paragraph");
+  scribbleMode->setMode(MODE_STROKE);
+  snap("test22_b_drawing");
 }
 
 // back and forth test for whiteboard

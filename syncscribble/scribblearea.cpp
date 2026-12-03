@@ -1061,6 +1061,12 @@ bool ScribbleArea::doClickAction(Point pos)
   // change the page ... should we be doing this? (Note that the pan tool already did this)
   if(pagenum != currPageNum)
     setPageNum(pagenum);
+  // with the text tool, a tap with a finger or the mouse places the caret, as one with the pen does
+  if(scribbleDoc->scribbleMode->getMode() == MODE_TEXT) {
+    clearSelection();
+    textBegin(dimToPageDim(gpos));
+    return true;
+  }
   const char* href = page(pagenum)->getHyperRef(dimToPageDim(gpos));
   // check for bookmark link
   if(!href || !href[0]) {}

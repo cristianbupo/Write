@@ -23,6 +23,9 @@ public:
   void createToolBars();
   void createTextBar();
   void textBarBegin(ScribbleArea* area);
+  void textBarSync();
+  static const char* TEXT_BAR_BREAK;
+  static const char* TEXT_BAR_INK;
   void textBarEnd();
   Action* modeToAction(int mode);
   void updateMode();

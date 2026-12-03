@@ -164,7 +164,6 @@ public:
   bool isBookmark() const { return node->hasClass("bookmark"); }
   // a typed word: one <text> per word, so that ruled tools and reflow handle it like a handwritten word
   bool isTextWord() const { return node->type() == SvgNode::TEXT && node->hasClass(TEXT_WORD_CLASS); }
-  const char* textRunId() const { return node->getStringAttr(TEXT_RUN_ATTR, ""); }
   Dim textWordSpace() const;
   bool isHyperRef() const;
   // all children of multi-stroke have Element exts; may extend to include bookmark groups later
@@ -205,7 +204,6 @@ public:
   static const char* ROUND_PEN_CLASS;
   static const char* CHISEL_PEN_CLASS;
   static const char* TEXT_WORD_CLASS;
-  static const char* TEXT_RUN_ATTR;
   static const Dim TEXT_SPACE_EM;
 
 protected:

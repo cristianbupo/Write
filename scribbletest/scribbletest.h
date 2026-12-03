@@ -80,6 +80,17 @@ private:
   void test17();
   void test18();
   void test19();
+  void test20();
+  void test21();
+  void test22();
+  void expect(bool ok, const char* what);
+  void expectOpen(const char* what);
+  void expectUntouched(Point pos, const char* what);
+  void insertText(const char* s);
+  void backspace(int n);
+  int countStrokes();
+  std::string flowText();
+  void caretAtInk(int nth, bool after);
   Point toScreen(Point pos);
   void tap(Point pos);
   void typeText(const char* s);

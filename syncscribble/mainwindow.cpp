@@ -923,37 +923,101 @@ void MainWindow::createTextBar()
   auto handlers = textBarEdit->sdlHandlers;
   textBarEdit->sdlHandlers.clear();
   textBarEdit->addHandler([this, handlers](SvgGui* gui, SDL_Event* event){
+    bool active = textArea && textArea->textActive();
+    SDL_Keycode key = active && event->type == SDL_KEYDOWN ? event->key.keysym.sym : SDLK_UNKNOWN;
+    // keys that the page handles instead of the text edit
+    if(key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+      // a new line, shown in the edit as a paragraph sign
+      std::string s = textBarEdit->text();
+      int cursor = textBarEdit->getCursorPos();
+      size_t pos = 0;
+      for(int n = 0; pos < s.size(); ++pos) {
+        if((s[pos] & 0xC0) != 0x80 && n++ == cursor) break;
+      }
+      s.insert(pos, TEXT_BAR_BREAK);
+      textBarEdit->setText(s.c_str());
+      textBarEdit->setCursorPos(cursor + 1);
+      textBarSync();
+      return true;
+    }
+    if(key == SDLK_ESCAPE || key == SDLK_AC_BACK) {
+      textArea->textEnd();
+      return true;
+    }
+    if(key == SDLK_UP || key == SDLK_DOWN) {
+      // -1: the caret left the lines of the session, and a new one was started
+      int cursor = textArea->textMoveLine(key == SDLK_UP ? -1 : 1);
+      if(cursor >= 0) {
+        textBarEdit->setCursorPos(cursor);
+        textBarSync();
+      }
+      return true;
+    }
+    std::string before = active ? textBarEdit->text() : std::string();
+    int cursorbefore = active ? textBarEdit->getCursorPos() : 0;
     bool res = false;
     for(auto it = handlers.rbegin(); it != handlers.rend() && !res; ++it)
       res = (*it)(gui, event);
     if(!textArea || !textArea->textActive())
       return res;
-    if(event->type == SDL_KEYDOWN) {
-      SDL_Keycode key = event->key.keysym.sym;
-      if(key == SDLK_RETURN || key == SDLK_KP_ENTER) {
-        textArea->textNewLine(textBarEdit->text().c_str(), textBarEdit->getCursorPos());
-        return true;
-      }
-      if(key == SDLK_ESCAPE || key == SDLK_AC_BACK) {
-        textArea->textEnd();
-        return true;
-      }
+    // backspace at the start or delete at the end, with nothing to remove: for the lines beyond
+    if((key == SDLK_BACKSPACE || key == SDLK_DELETE) && active && textBarEdit->text() == before
+        && textBarEdit->getCursorPos() == cursorbefore) {
+      int nchars = 0;
+      for(char c : before)
+        if((c & 0xC0) != 0x80) ++nchars;
+      if(key == SDLK_BACKSPACE ? cursorbefore == 0 : cursorbefore == nchars)
+        textArea->textEdgeKey(key == SDLK_BACKSPACE ? -1 : 1);
+      return true;
     }
-    std::string s = textBarEdit->text();
-    int cursor = textBarEdit->getCursorPos();
-    if(cursor != textBarCursor || s != textBarText) {
-      textBarText = s;
-      textBarCursor = cursor;
-      textArea->textUpdate(s.c_str(), cursor);
-    }
+    textBarSync();
     return res;
   });
+}
+
+// In the text edit, which has a single line, a new line is shown as a paragraph sign and a handwritten
+//  word as a currency sign (both in Latin-1, so in any font)
+const char* MainWindow::TEXT_BAR_BREAK = "\xC2\xB6";
+const char* MainWindow::TEXT_BAR_INK = "\xC2\xA4";
+
+static std::string replaceAll(std::string s, const std::string& from, const std::string& to)
+{
+  for(size_t pos = s.find(from); pos != std::string::npos; pos = s.find(from, pos + to.size()))
+    s.replace(pos, from.size(), to);
+  return s;
+}
+
+static std::string textToBar(const std::string& s)
+{
+  return replaceAll(replaceAll(s, "\n", MainWindow::TEXT_BAR_BREAK), ScribbleArea::TEXT_INK_MARK, MainWindow::TEXT_BAR_INK);
+}
+
+static std::string barToText(const std::string& s)
+{
+  return replaceAll(replaceAll(s, MainWindow::TEXT_BAR_BREAK, "\n"), MainWindow::TEXT_BAR_INK, ScribbleArea::TEXT_INK_MARK);
+}
+
+// pass the text and cursor of the text edit to the page, if they changed, and take back its corrections
+void MainWindow::textBarSync()
+{
+  std::string s = textBarEdit->text();
+  int cursor = textBarEdit->getCursorPos();
+  if(!textArea || (cursor == textBarCursor && s == textBarText))
+    return;
+  textBarText = s;
+  textBarCursor = cursor;
+  if(textArea->textUpdate(barToText(s).c_str(), cursor)) {
+    textBarText = textToBar(textArea->textCurrent());
+    textBarCursor = textArea->textCursor();
+    textBarEdit->setText(textBarText.c_str());
+    textBarEdit->setCursorPos(textBarCursor);
+  }
 }
 
 void MainWindow::textBarBegin(ScribbleArea* area)
 {
   textArea = area;
-  textBarText = area->textInitial();
+  textBarText = textToBar(area->textInitial());
   textBarCursor = area->textInitialCursor();
   textBarEdit->setText(textBarText.c_str());
   textBarEdit->setCursorPos(textBarCursor);

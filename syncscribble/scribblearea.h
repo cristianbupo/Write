@@ -87,12 +87,18 @@ public:
   ScribblePen getPenForSelection() const;
   // typed text (scribbletext.cpp): one editing session at a time, on currPage
   bool textActive() const { return textSession != NULL; }
-  bool textBegin(Point pos, const char* inittext = NULL);
-  void textUpdate(const char* text, int cursor);
+  bool textBegin(Point pos);
+  bool textUpdate(const char* text, int cursor);
   void textEnd(bool keepinput = false);
-  void textNewLine(const char* text, int cursor);
+  int textMoveLine(int dir);
+  bool textEdgeKey(int dir);
   std::string textInitial() const;
   int textInitialCursor() const;
+  std::string textCurrent() const;
+  int textCursor() const;
+  Dim textLayoutError() const;
+  // character that stands for a handwritten word in the text of a session
+  static const char* TEXT_INK_MARK;
   // accept external selection
   virtual bool selectionDropped(Selection* clip, Point globalPos, Point offset, bool replaceids = false);
   // for file dropped from OS
@@ -231,6 +237,7 @@ protected:
   struct TextSession;
   TextSession* textSession = NULL;
   void textDrawCaret(Painter* painter);
+  void textRefresh(bool layout);
   Element* textWordAt(Point pos, bool* after) const;
 
   // for groupStrokes
