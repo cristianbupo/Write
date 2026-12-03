@@ -13,6 +13,11 @@ const char* Element::STROKE_PEN_CLASS = "write-stroke-pen";
 const char* Element::FLAT_PEN_CLASS = "write-flat-pen";
 const char* Element::ROUND_PEN_CLASS = "write-round-pen";
 const char* Element::CHISEL_PEN_CLASS = "write-chisel-pen";
+const char* Element::TEXT_WORD_CLASS = "write-text";
+// words typed in one editing session share a run id; a run is edited as one text box
+const char* Element::TEXT_RUN_ATTR = "__run";
+// nominal width of the space between two typed words, in em (used where words from different lines meet)
+const Dim Element::TEXT_SPACE_EM = 0.28;
 
 Element::Element(SvgNode* n)
     : SvgNodeExtension(n), m_selection(NULL), m_timestamp(0), m_com(NaN, NaN)
@@ -471,6 +476,12 @@ void Element::sethref(const char* s)
   //node->setAttribute("xlink:href", s);
   //if(s[0] != '#')
   //  node->setAttribute("target", "_top");
+}
+
+Dim Element::textWordSpace() const
+{
+  Dim scale = node->hasTransform() ? node->getTransform().avgScale() : 1;
+  return TEXT_SPACE_EM * scale * node->getFloatAttr("font-size", 12);
 }
 
 void Element::setSelected(const Selection* l)

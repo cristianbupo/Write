@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<svg version="1.2" baseProfile="tiny" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+   x="0px" y="0px" width="96px" height="96px" viewBox="0 0 96 96" xml:space="preserve">
+<g class="icon">
+  <polygon points="16,20 64,20 64,34 57,34 57,27 44,27 44,70 51,70 51,77 29,77 29,70 36,70 36,27 23,27 23,34 16,34"/>
+  <rect x="72" y="16" width="5" height="64"/>
+  <rect x="66" y="14" width="17" height="5"/>
+  <rect x="66" y="77" width="17" height="5"/>
+</g>
+</svg>

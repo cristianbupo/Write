@@ -354,6 +354,8 @@ void ScribbleArea::setPageNum(int pagenum)
   pagenum = std::max(0, std::min(pagenum, totalpages - 1));
   // on page insertion and deletion, page numbering changes, so also compare pointers
   if(currPage != page(pagenum) || currPageNum != pagenum) {
+    // text being typed belongs to the current page
+    textEnd();
     // process recent strokes before changing page
     groupStrokes();
     currPage = page(pagenum);
@@ -1428,6 +1430,11 @@ void ScribbleArea::doPressEvent(const InputEvent& event)
     scribbleInput->cancelAction();
     scribbleInput->forcePanMode(event);
   }
+  // any tool but the text tool, and panning, puts text being typed in the page
+  if(textSession && currMode != MODE_TEXT && currMode != MODE_PAN && currMode != MODE_NONE) {
+    textEnd();
+    initialPageSize = currPage->rect();
+  }
   if(currSelection) {
     // clear selection depending on mode
     switch(currMode) {
@@ -1446,6 +1453,7 @@ void ScribbleArea::doPressEvent(const InputEvent& event)
     case MODE_INSSPACEVERT:
     case MODE_INSSPACEHORZ:
     case MODE_INSSPACERULED:
+    case MODE_TEXT:
       clearSelection();
       break;
     case MODE_MOVESEL:
@@ -1924,6 +1932,11 @@ void ScribbleArea::doReleaseEvent(const InputEvent& event)
       if(scribbleDoc->numSelPages > 0 && cfg->Bool("popupToolbar"))
         app->showSelToolbar(screenToGlobal(prevRawPos + Point(4,4)));  // shift slightly from tap point
     }
+    break;
+  case MODE_TEXT:
+    // a tap places the caret: in the typed text there, else at the start of new text
+    if(prevPos.dist(initialPos) < 0.5*currPage->yruling(true))
+      textBegin(prevPos);
     break;
   case MODE_BOOKMARK:
     // previously, we fell through to MODE_STROKE, but now bookmarks are handled separately
@@ -2670,6 +2683,7 @@ void ScribbleArea::drawScreen(Painter* painter, const Rect& dirty)
   // currStroke is now only used for Add Bookmark
   if(currStroke)
     SvgPainter(painter).drawNode(currStroke->node);
+  textDrawCaret(painter);
 
   if(currSelection && currSelection->drawType() == Selection::STROKEDRAW_SEL
       && (currSelPageNum == currPageNum || viewMode != VIEWMODE_SINGLE)) {

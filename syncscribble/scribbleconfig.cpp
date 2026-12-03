@@ -220,6 +220,8 @@ void ScribbleConfig::init()
   cfgF["wheelZoomSpeed"] = 1.0f;
   // minimum word break size, as fraction of Y ruling
   cfgF["minWordSep"] = 0.3f;  // = 12/40
+  // font size of typed text, as fraction of Y ruling
+  cfgF["textSize"] = 0.6f;
   // border size for pan from edge
   cfgF["panBorder"] = 10;
   // palm rejection threshold (platform reported major axis of touch in Dim units); 140 works well for recent iPad

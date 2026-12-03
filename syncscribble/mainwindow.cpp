@@ -9,6 +9,7 @@
 #include "scribbledoc.h"
 #include "pentoolbar.h"
 #include "touchwidgets.h"
+#include "ugui/textedit.h"
 
 // SVG for main window, default clippings; preferences info
 #include "res_ui.cpp"
@@ -274,6 +275,7 @@ Action* MainWindow::modeToAction(int mode)
     case MODE_INSSPACERULED:  return actionRuled_Insert_Space;
     case MODE_INSSPACEVERT:  return actionInsert_Space_Vert;
     case MODE_PAGESEL:  return actionSelect_Pages;
+    case MODE_TEXT:  return actionText;
     default: return NULL;
   }
 }
@@ -328,7 +330,12 @@ void MainWindow::updateMode()
     if(checkedSubMode)
       checkedSubMode->setChecked(false);
     checkedSubMode = NULL;
+    if(mode == MODE_TEXT && actionTools_Menu->visible() && actionTools_Menu->icon() != action->icon())
+      actionTools_Menu->setIcon(action->icon());
   }
+  bool showtextbar = mode == MODE_TEXT || textArea;
+  if(textBar && textBar->isVisible() != showtextbar)
+    textBar->setVisible(showtextbar);
   // update pen toolbar
   app->updatePenToolbar();  //penToolbar->setPen(app->getPen());
 }
@@ -757,7 +764,7 @@ void MainWindow::createToolBars()
   auto tbcfg = splitStr<std::vector>(tbscfg[0].c_str(), ',', true);
 
   Toolbar* tb = vertToolbar ? createVertToolbar() : createToolbar();
-  Widget* stretch = NULL, *eraseBtn = NULL, *selectBtn = NULL, *insSpaceBtn = NULL, *toolsBtn = NULL;
+  Widget* stretch = NULL, *eraseBtn = NULL, *selectBtn = NULL, *insSpaceBtn = NULL, *textBtn = NULL, *toolsBtn = NULL;
   Menubar* toolsToolbar = NULL;
   auto addTBWidget = [this](Widget* w, int priority) {
     w->node->setAttr<int>("ui-priority", priority);
@@ -812,6 +819,7 @@ void MainWindow::createToolBars()
       eraseBtn = toolsToolbar->addAction(actionErase);
       selectBtn = toolsToolbar->addAction(actionSelect);
       insSpaceBtn = toolsToolbar->addAction(actionInsert_Space);
+      textBtn = toolsToolbar->addAction(actionText);
       toolsToolbar->node->setAttribute("box-anchor", "");  // no stretching for this subtoolbar!
       toolsBtn = toolsToolbar->addAction(actionTools_Menu);  // for size adjustment
       toolsBtn->setVisible(false);
@@ -854,6 +862,7 @@ void MainWindow::createToolBars()
       eraseBtn->setVisible(true);
       selectBtn->setVisible(true);
       insSpaceBtn->setVisible(true);
+      textBtn->setVisible(true);
     }
     adjtb->repeatLayout(dest);
     while(stretch->node->bounds().width() < 1) {
@@ -877,6 +886,7 @@ void MainWindow::createToolBars()
           eraseBtn->setVisible(false);
           selectBtn->setVisible(false);
           insSpaceBtn->setVisible(false);
+          textBtn->setVisible(false);
         }
         else
           tbWidgets[nextAdjIdx]->setVisible(false);
@@ -893,6 +903,81 @@ void MainWindow::createToolBars()
   penToolbarAutoAdj = createPenToolbarAutoAdj();
   penToolbarAutoAdj->setVisible(ScribbleApp::cfg->Bool("showPenToolbar"));
   selectFirst("#pen-toolbar-container")->addWidget(penToolbarAutoAdj);
+  createTextBar();
+}
+
+// Typed text is entered in a text edit, which takes care of keyboard and input method; after each event
+//  it handles, its text and cursor are passed to the text session of the page, which shows them in place
+void MainWindow::createTextBar()
+{
+  textBarEdit = createTextEdit(-1);
+  textBarEdit->maxLength = 1 << 20;
+  textBarEdit->clearFocusOnDone = false;
+  Button* donebtn = createToolbutton(SvgGui::useFile(":/icons/ic_menu_accept.svg"), _("Done"));
+  donebtn->onClicked = [this](){ if(textArea) textArea->textEnd(); };
+  textBar = createToolbar({textBarEdit, donebtn});
+  textBar->node->setAttribute("box-anchor", "hfill");
+  textBar->setVisible(false);
+  selectFirst("#pen-toolbar-container")->addWidget(textBar);
+
+  auto handlers = textBarEdit->sdlHandlers;
+  textBarEdit->sdlHandlers.clear();
+  textBarEdit->addHandler([this, handlers](SvgGui* gui, SDL_Event* event){
+    bool res = false;
+    for(auto it = handlers.rbegin(); it != handlers.rend() && !res; ++it)
+      res = (*it)(gui, event);
+    if(!textArea || !textArea->textActive())
+      return res;
+    if(event->type == SDL_KEYDOWN) {
+      SDL_Keycode key = event->key.keysym.sym;
+      if(key == SDLK_RETURN || key == SDLK_KP_ENTER) {
+        textArea->textNewLine(textBarEdit->text().c_str(), textBarEdit->getCursorPos());
+        return true;
+      }
+      if(key == SDLK_ESCAPE || key == SDLK_AC_BACK) {
+        textArea->textEnd();
+        return true;
+      }
+    }
+    std::string s = textBarEdit->text();
+    int cursor = textBarEdit->getCursorPos();
+    if(cursor != textBarCursor || s != textBarText) {
+      textBarText = s;
+      textBarCursor = cursor;
+      textArea->textUpdate(s.c_str(), cursor);
+    }
+    return res;
+  });
+}
+
+void MainWindow::textBarBegin(ScribbleArea* area)
+{
+  textArea = area;
+  textBarText = area->textInitial();
+  textBarCursor = area->textInitialCursor();
+  textBarEdit->setText(textBarText.c_str());
+  textBarEdit->setCursorPos(textBarCursor);
+  textBar->setVisible(true);
+  // a press on the page must not take the focus, which would close the keyboard
+  for(ScribbleArea* a : app->scribbleAreas)
+    a->widget->isFocusable = false;
+  ScribbleApp::gui->setFocused(textBarEdit);
+}
+
+void MainWindow::textBarEnd()
+{
+  if(!textArea)
+    return;
+  for(ScribbleArea* a : app->scribbleAreas)
+    a->widget->isFocusable = true;
+  ScribbleArea* area = textArea;
+  textArea = NULL;
+  textBarText.clear();
+  textBarCursor = 0;
+  textBarEdit->setText("");
+  if(focusedWidget == textBarEdit && area->widget)
+    ScribbleApp::gui->setFocused(area->widget);
+  textBar->setVisible(app->scribbleMode->getMode() == MODE_TEXT);
 }
 
 void MainWindow::setupActions()
@@ -1152,6 +1237,10 @@ void MainWindow::setupActions()
   actionRuled_Insert_Space->setCheckable(true);
   actionRuled_Insert_Space->tooltip = _("Insert whole lines\nReflow handwritten text");
 
+  actionText = createAction("actionText", "Type Text", ":/icons/ic_menu_text.svg", "", SLOT(setMode(MODE_TEXT)));
+  actionText->setCheckable(true);
+  actionText->tooltip = _("Type text on the lines\nTap typed text to edit it");
+
   // populate tool menus
   // add custom pens to draw menu
   for(size_t ii = 0; ii < cfg->pens.size(); ii++) {
@@ -1182,6 +1271,7 @@ void MainWindow::setupActions()
   actionErase->setPriority(Action::NormalPriority + 2);
   actionSelect->setPriority(Action::NormalPriority + 2);
   actionInsert_Space->setPriority(Action::NormalPriority + 2);
+  actionText->setPriority(Action::NormalPriority + 2);
   // paste is more important than copy, cut, etc. assuming popup sel menu is enabled
   actionPaste->setPriority(Action::NormalPriority + 1);
 
@@ -1198,6 +1288,8 @@ void MainWindow::setupActions()
   toolsmenu->addSeparator();
   toolsmenu->addAction(actionInsert_Space_Vert);
   toolsmenu->addAction(actionRuled_Insert_Space);
+  toolsmenu->addSeparator();
+  toolsmenu->addAction(actionText);
   // action for menu
   actionTools_Menu = createAction("actionTools_Menu", "Tools Menu", "", "", [this](){app->setMode(toolsMenuMode);});
   // need an initial icon for tools menu to be shown by toolbar editor

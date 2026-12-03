@@ -91,6 +91,8 @@ void ScribbleDoc::closeDocument()
   // disconnectSync starts an event loop via waitForDisconnect, so we must disconnect before calling
   //  ScribbleArea::reset(), since ScribbleArea handling events when in an invalid state can cause crash
   exitPageSelMode();
+  for(ScribbleArea* view : views)
+    view->textEnd();
   if(scribbleSync)
     delete scribbleSync;
   for(unsigned int ii = 0; ii < views.size(); ii++)
@@ -235,6 +237,9 @@ bool ScribbleDoc::saveDocument(IOStream* strm, Document::saveflags_t flags)
   if(!strm)
     flags |= Document::SAVE_BGZ_PARTIAL;  // whole file will be written if this is not set
 
+  // text being typed is put in the page first
+  for(ScribbleArea* view : views)
+    view->textEnd();
   doCancelAction();
   // when saving a copy for sharing, set position to start of document
   updateDocConfig(flags);
@@ -688,6 +693,8 @@ bool ScribbleDoc::canRedo() const
 // we could consider moving some (most) of these to Application
 void ScribbleDoc::doCommand(int itemid)
 {
+  for(ScribbleArea* view : views)
+    view->textEnd();
   doCancelAction();
   switch(itemid) {
   case ID_UNDO:
@@ -802,7 +809,11 @@ void ScribbleDoc::repaintAll()
 
 void ScribbleDoc::doRefresh()
 {
-  if(autoSaveReq && getActiveMode() == MODE_NONE) {
+  // autosave waits for text being typed, since saving ends the text session
+  bool typing = false;
+  for(ScribbleArea* view : views)
+    typing = typing || view->textActive();
+  if(autoSaveReq && getActiveMode() == MODE_NONE && !typing) {
     autoSaveReq = false;
     if(fileName()[0])
       saveDocument();

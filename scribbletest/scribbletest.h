@@ -77,6 +77,15 @@ private:
   void test13();
   void test14();
   void test15();
+  void test17();
+  void test18();
+  void test19();
+  Point toScreen(Point pos);
+  void tap(Point pos);
+  void typeText(const char* s);
+  void typeKey(int key);
+  Point typedWordPos(const char* word, int nth = 0);
+  void snap(const char* name);
   void synctest01();
   void synctest01slave1();
   void synctest01slave2();

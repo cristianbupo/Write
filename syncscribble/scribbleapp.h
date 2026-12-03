@@ -157,6 +157,10 @@ public:
   bool oneTimeTip(const char* id, Point pos = {}, const char* message = NULL);
   void showSelToolbar(Point pos);
   void doCommand(int cmd);
+  // typed text: a session started or ended in area
+  void textInputBegin(ScribbleArea* area);
+  void textInputEnd();
+  void textEndAll();
   void setClipboard(Clipboard* cb, const Page* srcpage, int flags);
   void loadClipboardText(const char* clipText, size_t len = 0);
   void loadClipboard();

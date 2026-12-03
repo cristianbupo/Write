@@ -1333,14 +1333,33 @@ void ScribbleApp::repaintBookmarks(bool newdoc)
 
 void ScribbleApp::doCommand(int cmd)
 {
+  textEndAll();
   if(cmd & CLIPPING_CMD)
     clippingDoc->doCommand(cmd & ~CLIPPING_CMD);
   else
     activeDoc()->doCommand(cmd);
 }
 
+void ScribbleApp::textInputBegin(ScribbleArea* area)
+{
+  win->textBarBegin(area);
+}
+
+void ScribbleApp::textInputEnd()
+{
+  win->textBarEnd();
+}
+
+// typed text is put in the page when anything else is about to happen
+void ScribbleApp::textEndAll()
+{
+  for(ScribbleArea* area : scribbleAreas)
+    area->textEnd();
+}
+
 void ScribbleApp::setMode(int mode)
 {
+  textEndAll();
   if((scribbleMode->getMode() == MODE_PAGESEL) != (mode == MODE_PAGESEL)) {
     for(ScribbleDoc* doc : scribbleDocs) {
       doc->clearSelection();

@@ -31,6 +31,7 @@ struct UIState {
 
 class ScribbleDoc;
 class ScribbleApp;
+class Painter;
 struct SDL_Cursor;
 struct SDL_Cursor_Deleter;
 
@@ -84,6 +85,14 @@ public:
   bool hasSelection() const { return currSelection != NULL; }
   void setStrokeProperties(const StrokeProperties& props, bool undoable = true);
   ScribblePen getPenForSelection() const;
+  // typed text (scribbletext.cpp): one editing session at a time, on currPage
+  bool textActive() const { return textSession != NULL; }
+  bool textBegin(Point pos, const char* inittext = NULL);
+  void textUpdate(const char* text, int cursor);
+  void textEnd(bool keepinput = false);
+  void textNewLine(const char* text, int cursor);
+  std::string textInitial() const;
+  int textInitialCursor() const;
   // accept external selection
   virtual bool selectionDropped(Selection* clip, Point globalPos, Point offset, bool replaceids = false);
   // for file dropped from OS
@@ -217,6 +226,12 @@ protected:
   RuledSelector* insSpaceEraseSelector = NULL;
   Selection* insSpaceEraseSelection = NULL;
   Element* currStroke = NULL;
+
+  // typed text session
+  struct TextSession;
+  TextSession* textSession = NULL;
+  void textDrawCaret(Painter* painter);
+  Element* textWordAt(Point pos, bool* after) const;
 
   // for groupStrokes
   std::vector<Element*> recentStrokes;

@@ -212,10 +212,13 @@ void ScribbleTest::runAll(bool runsynctest)
     &ScribbleTest::test13,
     &ScribbleTest::test14,
     &ScribbleTest::test15,
-    &ScribbleTest::synctest01
+    &ScribbleTest::synctest01,
+    &ScribbleTest::test17,
+    &ScribbleTest::test18,
+    &ScribbleTest::test19
   };
   unsigned int totaltests = sizeof(tests)/sizeof(tests[0]);
-  unsigned int nonsynctests = totaltests - 1;  // last test is for sync only
+  unsigned int synconlytest = 16;  // synctest01 is for sync only
 
   // create sync slave for sync test
   if(runsynctest) {
@@ -283,8 +286,10 @@ void ScribbleTest::runAll(bool runsynctest)
       while(!syncSlave->scribbleDoc->scribbleSync->isSyncActive())
         ScribbleApp::processEvents();
     }
-    else if(ii >= nonsynctests)
+    else if(ii >= totaltests)
       break;
+    else if(ii == synconlytest)
+      continue;
 
     // array of pointers to member functions, wow...
     (this->*tests[ii])();
@@ -1428,6 +1433,185 @@ void ScribbleTest::test15()
   undo();
   undo();
   doCommand(ID_PASTE);
+}
+
+// typed text
+
+// screen position of a position in the current page (the page is centered in the view)
+Point ScribbleTest::toScreen(Point pos)
+{
+  Point p = scribbleArea->pageDimToDim(pos);
+  return scribbleArea->dimToScreen(Rect::ltrb(p.x, p.y, p.x, p.y)).origin();
+}
+
+// tap at a position in the current page
+void ScribbleTest::tap(Point pos)
+{
+  Point p = toScreen(pos);
+  ie(p.x, p.y, 0, pen, press);
+  ie(0, 0, 0, pen, release);
+}
+
+// center of the nth typed word with the given text
+Point ScribbleTest::typedWordPos(const char* word, int nth)
+{
+  for(Element* s : scribbleArea->currPage->children()) {
+    if(s->isTextWord() && static_cast<SvgText*>(s->node)->text() == word && nth-- == 0)
+      return s->bbox().center();
+  }
+  SCRIBBLE_LOG("ScribbleTest: typed word %s not found", word);
+  return Point(0, 0);
+}
+
+// with SCRIBBLE_TEST_PNG set, save the screen as <outPath>/<name>.png
+void ScribbleTest::snap(const char* name)
+{
+  if(!getenv("SCRIBBLE_TEST_PNG"))
+    return;
+  screenPaint->beginFrame();
+  scribbleArea->doPaintEvent(screenPaint);
+  screenPaint->endFrame();
+  auto enc = screenImg->encodePNG();
+  std::ofstream strm((outPath + "/" + name + ".png").c_str(), std::ios::binary);
+  strm.write((char*)enc.data(), enc.size());
+}
+
+// keyboard input, as the text bar of the main window gets it
+void ScribbleTest::typeText(const char* s)
+{
+  SDL_Event event;
+  SDL_zero(event);
+  event.type = SDL_TEXTINPUT;
+  strncpy(event.text.text, s, sizeof(event.text.text) - 1);
+  ScribbleApp::gui->sdlEvent(&event);
+}
+
+void ScribbleTest::typeKey(int key)
+{
+  SDL_Event event;
+  SDL_zero(event);
+  event.type = SDL_KEYDOWN;
+  event.key.state = SDL_PRESSED;
+  event.key.keysym.sym = key;
+  ScribbleApp::gui->sdlEvent(&event);
+  event.type = SDL_KEYUP;
+  event.key.state = SDL_RELEASED;
+  ScribbleApp::gui->sdlEvent(&event);
+}
+
+// typed text in a document saved by this version: the runs of test 17, edited with the keyboard
+void ScribbleTest::test18()
+{
+  scribbleArea->gotoPos(0, Point(0,0));
+  scribbleMode->setMode(MODE_TEXT);
+  // caret after the last word of a run
+  Point pos = typedWordPos("page");
+  tap(pos + Point(30, 0));
+  std::string text = scribbleArea->textInitial();
+  if(!StringRef(text).endsWith("at the right edge of the page") || scribbleArea->textInitialCursor() != int(text.size()))
+    SCRIBBLE_LOG("ScribbleTest: text of typed run is '%s', cursor %d", text.c_str(), scribbleArea->textInitialCursor());
+  typeText(" as");
+  typeText(" before");
+  typeKey(SDLK_BACKSPACE);
+  typeKey(SDLK_LEFT);
+  typeText("X");
+  snap("test18_a_keys");
+  // Enter: the rest of the text goes to a new line; Escape ends typing
+  typeKey(SDLK_HOME);
+  for(int ii = 0; ii < 16; ++ii)
+    typeKey(SDLK_RIGHT);
+  typeKey(SDLK_RETURN);
+  typeText("And ");
+  snap("test18_b_enter");
+  typeKey(SDLK_ESCAPE);
+  if(scribbleArea->textActive())
+    SCRIBBLE_LOG("ScribbleTest: text session still active");
+  snap("test18_c_done");
+}
+
+// typed text added to a document of a previous version: the output of test 7 (handwriting only)
+void ScribbleTest::test19()
+{
+  scribbleArea->gotoPos(0, Point(0,0));
+  scribbleMode->setMode(MODE_TEXT);
+  tap(Point(130, 380));
+  typeText("Typed below old handwriting,");
+  typeKey(SDLK_RETURN);
+  typeText("on the next line too.");
+  typeKey(SDLK_ESCAPE);
+  // and in the middle of it
+  tap(Point(300, 220));
+  typeText("typed between old strokes");
+  snap("test19_a_typing");
+  scribbleMode->setMode(MODE_STROKE);
+  s1(300, 240);
+  snap("test19_b_done");
+}
+
+// typed words stay on the ruled lines, wrap at the right edge, and push and are pushed like handwriting
+void ScribbleTest::test17()
+{
+  scribbleArea->gotoPos(0, Point(0,0));
+  PageProperties props(560, 800, 0, 40, 100);
+  scribbleDoc->setPageProperties(&props, false, true, false);
+  // two lines of "handwriting", of 3 words with 4 strokes each
+  for(int offset = 15; offset < 420; offset += 139) {
+    for(int ii = 0; ii < 4; ++ii)
+      s1(offset + 30*ii, 0);
+  }
+  for(int offset = 5; offset < 420; offset += 141) {
+    for(int ii = 0; ii < 4; ++ii)
+      s1(offset + 30*ii, 40);
+  }
+  snap("test17_a_ink");
+
+  // type on an empty line
+  scribbleMode->setMode(MODE_TEXT);
+  tap(Point(130, 300));
+  scribbleArea->textUpdate("Typed words sit on the ruled lines", 34);
+  snap("test17_b_typing");
+  scribbleArea->textEnd();
+
+  // edit that text: tap a word; the longer text wraps
+  tap(typedWordPos("sit"));
+  if(scribbleArea->textInitial() != "Typed words sit on the ruled lines")
+    SCRIBBLE_LOG("ScribbleTest: text of typed run is '%s'", scribbleArea->textInitial().c_str());
+  scribbleArea->textUpdate("Typed words now sit on the ruled lines, and wrap at the right edge of the page", 15);
+  snap("test17_c_editing");
+  scribbleArea->textEnd();
+
+  // Enter at the end of the text starts a new line with a new run
+  Point lastword = typedWordPos("page");
+  tap(lastword + Point(30, 0));
+  scribbleArea->textNewLine(scribbleArea->textInitial().c_str(), 1000);
+  scribbleArea->textUpdate("A new line.", 11);
+  scribbleArea->textEnd();
+  snap("test17_d_newline");
+
+  // type between two handwritten words: the handwriting is pushed along, and wraps
+  tap(Point(228, 180));
+  scribbleArea->textUpdate("typing between handwritten words pushes them", 44);
+  snap("test17_e_insert");
+  scribbleArea->textEnd();
+  undo();
+  snap("test17_f_undo");
+  redo();
+
+  // ruled insert space before a typed word: typed words reflow like handwritten ones
+  scribbleMode->setMode(MODE_INSSPACERULED);
+  Point p = toScreen(typedWordPos("words") - Point(35, 0));  // in the space before the word
+  ie(p.x, p.y, 0, pen, press);
+  ie(p.x + 100, p.y, 0, pen);
+  ie(p.x + 200, p.y, 0, pen);
+  ie(0, 0, 0, pen, release);
+  snap("test17_g_reflow");
+
+  // delete a typed run by emptying it
+  scribbleMode->setMode(MODE_TEXT);
+  tap(typedWordPos("new"));
+  scribbleArea->textUpdate("", 0);
+  scribbleArea->textEnd();
+  snap("test17_h_deleted");
 }
 
 // back and forth test for whiteboard

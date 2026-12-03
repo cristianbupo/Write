@@ -519,7 +519,10 @@ void Selection::reflowStrokes(Dim dx, int dline, Dim minWordSep)
       // no strokes beyond right on this line means we are all done reflowing
       if(curr == strokes.end() || workingLine(*curr, page) != currline)
         goto alldone;
-      if(workingBBox(*curr).left - currRight >= minWordGap)
+      // typed words are spaced by a font space, narrower than minWordGap: a line can always break
+      //  between two of them
+      Dim gap = workingBBox(*curr).left - currRight;
+      if(gap >= minWordGap || (gap > 0 && (*curr)->isTextWord() && (*std::prev(curr))->isTextWord()))
         wordbreak = curr;
     }
     // no word break found - abort; probably should notify user
@@ -540,10 +543,12 @@ void Selection::reflowStrokes(Dim dx, int dline, Dim minWordSep)
     dx -= workingBBox(*wordbreak).left;
     nextdx = 0;
     bool insblankline = false;
+    Element* lastmoved = NULL;
     while(curr != strokes.end() && workingLine(*curr, page) == currline) {
       (*curr)->scratch += Point(dx, yruling);  //translateStroke(*curr, dx, yruling);
       // note we want post-translation bbox here
       nextdx = MAX(nextdx, workingBBox(*curr).right);
+      lastmoved = *curr;
       curr++;
       insblankline = true;  // 1 or more strokes moved down
     }
@@ -552,8 +557,10 @@ void Selection::reflowStrokes(Dim dx, int dline, Dim minWordSep)
     while(curr != strokes.end() && workingLine(*curr, page) == currline) {
       // we use insblankline here to test for first pass through loop.  We insert a 1.25*minWordGap space
       //  between strokes moved down (which end at nextdx) and strokes already on the line. Recall that
-      //  strokes are sorted by bbox.left
-      if(insblankline)
+      //  strokes are sorted by bbox.left.  Two typed words are joined by a font space instead.
+      if(insblankline && lastmoved && lastmoved->isTextWord() && (*curr)->isTextWord())
+        nextdx += (*curr)->textWordSpace() - workingBBox(*curr).left;
+      else if(insblankline)
         nextdx += (1.25*minWordGap) - workingBBox(*curr).left;
       (*curr)->scratch.x += nextdx;  //translateStroke(*curr, nextdx, 0);
       curr++;

@@ -11,6 +11,7 @@ class ScribbleArea;
 class ScribbleDoc;
 class OverlayWidget;
 class AutoAdjContainer;
+class TextEdit;
 
 class MainWindow : public Window
 {
@@ -20,6 +21,9 @@ public:
   void setupUI(ScribbleApp* a);
   void setupActions();
   void createToolBars();
+  void createTextBar();
+  void textBarBegin(ScribbleArea* area);
+  void textBarEnd();
   Action* modeToAction(int mode);
   void updateMode();
   void refreshScribbleWidget(ScribbleWidget* w, const UIState* uiState);
@@ -93,6 +97,7 @@ public:
   Action* actionErase;
   Action* actionSelect;
   Action* actionInsert_Space;
+  Action* actionText;
   Action* actionLasso_Select;
   Action* actionPath_Select;
   Action* actionExport_PDF;
@@ -170,6 +175,13 @@ public:
   Point scribbleAreaStatusInset = {6, 6};
   bool vertToolbar = false;  // probably will have to become toolbarPos = top/left/right/bottom
   int toolsMenuMode = 0;
+
+  // bar for typing text: shown with the text tool; the page follows its text and cursor
+  Toolbar* textBar = NULL;
+  TextEdit* textBarEdit = NULL;
+  ScribbleArea* textArea = NULL;
+  std::string textBarText;
+  int textBarCursor = 0;
 
 private:
   ScribbleApp* app;

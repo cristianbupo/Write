@@ -175,6 +175,8 @@ const char* prefInfoXML = R"#(
       title="Column detection" description="Detect columns created by tall strokes" />
   <pref name="minWordSep" type="float" min="0" max="4" step="0.1" group="Ruled Tools"
       title="Minimum reflow word break" description="As multiple of Y ruling" />
+  <pref name="textSize" type="float" min="0.3" max="0.8" step="0.05" group="Ruled Tools"
+      title="Typed text size" description="As multiple of Y ruling" />
   <pref name="blankYRuling" type="float" level="1" min="0" max="400" step="1" group="Ruled Tools"
       title="Effective Y ruling for unruled pages"
       description="When ruled mode tools are used on unruled page" />

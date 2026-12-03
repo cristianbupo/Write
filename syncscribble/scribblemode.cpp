@@ -52,6 +52,8 @@ int ScribbleMode::getModeType(int mode)
     return MODE_INSSPACE;
   case MODE_PAGESEL:
     return MODE_PAGESEL;
+  case MODE_TEXT:
+    return MODE_TEXT;
   }
   return 0;  // to suppress compiler warning
 }
@@ -133,7 +135,9 @@ void ScribbleMode::setMode(int mode, bool once)
   }
 
   // previously we had newmode == currMode, but I want to prevent changing mode of single-use tool from locking
-  if(!once && (newmode == MODE_STROKE || newmode == MODE_PAGESEL || mode == currMode || !cfg->Bool("doubleTapSticky")))
+  // text tool is always sticky: taps place the caret, so a single-use tool would revert after the first tap
+  if(!once && (newmode == MODE_STROKE || newmode == MODE_PAGESEL || newmode == MODE_TEXT
+      || mode == currMode || !cfg->Bool("doubleTapSticky")))
     stickyMode = newmode;
   else if(currMode == MODE_PAGESEL)
     stickyMode = MODE_STROKE;
@@ -176,7 +180,7 @@ int ScribbleMode::scribbleDone()
 bool ScribbleMode::isUndoable(int mode)
 {
   return (mode != MODE_NONE && mode != MODE_PAN && mode != MODE_SELECTRECT && mode != MODE_SELECTRULED &&
-      mode != MODE_SELECTLASSO && mode != MODE_SELECTPATH && mode != MODE_PAGESEL);
+      mode != MODE_SELECTLASSO && mode != MODE_SELECTPATH && mode != MODE_PAGESEL && mode != MODE_TEXT);
 }
 
 // returns true for a mode which can benefit from faster, lower quality drawing

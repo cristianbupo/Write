@@ -23,6 +23,7 @@ SOURCES = \
   bookmarkview.cpp \
   clippingview.cpp \
   scribblearea.cpp \
+  scribbletext.cpp \
   scribbledoc.cpp \
   scribblewidget.cpp \
   scribbleconfig.cpp \

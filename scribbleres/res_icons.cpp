@@ -944,6 +944,18 @@ static const char* icons__ic_menu_stretch_svg = R"~~~~(<?xml version="1.0" encod
 </svg>
 )~~~~";
 
+static const char* icons__ic_menu_text_svg = R"~~~~(<?xml version="1.0" encoding="utf-8"?>
+<svg version="1.2" baseProfile="tiny" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+   x="0px" y="0px" width="96px" height="96px" viewBox="0 0 96 96" xml:space="preserve">
+<g class="icon">
+  <polygon points="16,20 64,20 64,34 57,34 57,27 44,27 44,70 51,70 51,77 29,77 29,70 36,70 36,27 23,27 23,34 16,34"/>
+  <rect x="72" y="16" width="5" height="64"/>
+  <rect x="66" y="14" width="17" height="5"/>
+  <rect x="66" y="77" width="17" height="5"/>
+</g>
+</svg>
+)~~~~";
+
 static const char* icons__ic_menu_undo_svg = R"~~~~(<?xml version="1.0" encoding="utf-8"?>
 <svg version="1.2" baseProfile="tiny" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
   x="0px" y="0px" width="96px" height="96px" viewBox="0 0 24 24" xml:space="preserve">
@@ -1084,6 +1096,7 @@ static void LOAD_RES_FN() { addStringResources({
   {"icons/ic_menu_split_rl.svg", icons__ic_menu_split_rl_svg},
   {"icons/ic_menu_split_tb.svg", icons__ic_menu_split_tb_svg},
   {"icons/ic_menu_stretch.svg", icons__ic_menu_stretch_svg},
+  {"icons/ic_menu_text.svg", icons__ic_menu_text_svg},
   {"icons/ic_menu_undo.svg", icons__ic_menu_undo_svg},
   {"icons/ic_menu_zoom.svg", icons__ic_menu_zoom_svg},
   {"icons/ic_scroll_handle.svg", icons__ic_scroll_handle_svg},
