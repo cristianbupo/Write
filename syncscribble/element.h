@@ -165,6 +165,11 @@ public:
   // a typed word: one <text> per word, so that ruled tools and reflow handle it like a handwritten word
   bool isTextWord() const { return node->type() == SvgNode::TEXT && node->hasClass(TEXT_WORD_CLASS); }
   Dim textWordSpace() const;
+  // a box: a rectangle that holds the words (typed and handwritten) whose center is inside it; typed
+  //  text wraps at its edges instead of those of the page (see scribbletext.cpp)
+  bool isBox() const { return node->type() == SvgNode::PATH && node->hasClass(BOX_CLASS); }
+  static Element* createBox(const Rect& rect, const Element* like = NULL);
+  Rect boxRect() const;
   bool isHyperRef() const;
   // all children of multi-stroke have Element exts; may extend to include bookmark groups later
   bool isMultiStroke() const { return isHyperRef(); }
@@ -205,6 +210,9 @@ public:
   static const char* CHISEL_PEN_CLASS;
   static const char* TEXT_WORD_CLASS;
   static const Dim TEXT_SPACE_EM;
+  static const char* BOX_CLASS;
+  static bool SHOW_BOXES;  // are the outlines of boxes drawn?
+  static const Element* HIDDEN_BOX;  // a box that is being reshaped, drawn by whoever does it
 
 protected:
   ~Element() override {}

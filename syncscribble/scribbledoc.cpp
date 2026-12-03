@@ -237,9 +237,9 @@ bool ScribbleDoc::saveDocument(IOStream* strm, Document::saveflags_t flags)
   if(!strm)
     flags |= Document::SAVE_BGZ_PARTIAL;  // whole file will be written if this is not set
 
-  // text being typed is put in the page first
+  // text being typed is put in the page first; typing goes on
   for(ScribbleArea* view : views)
-    view->textEnd();
+    view->textCheckpoint();
   doCancelAction();
   // when saving a copy for sharing, set position to start of document
   updateDocConfig(flags);

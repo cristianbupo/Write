@@ -54,6 +54,8 @@ int ScribbleMode::getModeType(int mode)
     return MODE_PAGESEL;
   case MODE_TEXT:
     return MODE_TEXT;
+  case MODE_BOX:
+    return MODE_BOX;
   }
   return 0;  // to suppress compiler warning
 }

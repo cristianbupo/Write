@@ -24,6 +24,10 @@ public:
   void createTextBar();
   void textBarBegin(ScribbleArea* area);
   void textBarSync();
+  bool textBarUndoRedo(bool redo);
+  bool textBarCanUndo() const;
+  bool textBarCanRedo() const;
+  void textBarUndoChanged();
   void textBarImeText(const char* text, int selstart, int selend);
   void textBarInsert(const std::string& ins);
   void textBarPaste();
@@ -52,6 +56,7 @@ public:
   void toggleSyncViewMaster();
   void toggleSplitView(int newstate);
   void toggleInvertColors();
+  void toggleShowBoxes();
 
   Action* findAction(const char* name);
 
@@ -108,6 +113,8 @@ public:
   Action* actionSelect;
   Action* actionInsert_Space;
   Action* actionText;
+  Action* actionBox;
+  Action* actionShow_Boxes;
   Action* actionLasso_Select;
   Action* actionPath_Select;
   Action* actionExport_PDF;
@@ -194,6 +201,13 @@ public:
   int textBarCursor = 0;
   int textBarSel0 = -1, textBarSel1 = -1;  // selected characters, -1 for none
   bool textBarBusy = false;  // the edit is being set from the page
+  // undo and redo of the typing session: states of the edit
+  struct TextBarState { std::string text; int cursor; };
+  enum { TEXTBAR_EDIT_NONE, TEXTBAR_EDIT_TYPING, TEXTBAR_EDIT_DELETING, TEXTBAR_EDIT_OTHER };
+  std::vector<TextBarState> textBarUndoList, textBarRedoList;
+  int textBarEditKind = TEXTBAR_EDIT_NONE;  // of the last change,
+  int textBarEditCursor = -1;  // and the cursor after it
+  bool textBarRestoring = false;  // a state is being put back
   std::vector<std::function<bool(SvgGui*, SDL_Event*)>> textBarHandlers;  // the edit's own
   Button* textBarMenuPaste = NULL;  // Paste of the edit's menu
   // offered by a long press on the page with the text tool

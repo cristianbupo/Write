@@ -665,6 +665,9 @@ static bool isNearPoint(Point p, Dim radius, SvgNode* node)
 
 bool PathSelector::selectHit(Element* s)
 {
+  // the outline of a box that is not shown is not there to be touched
+  if(!Element::SHOW_BOXES && s->isBox())
+    return false;
   return isNearPoint(selPos, selRadius, s->node);
 }
 
@@ -922,6 +925,20 @@ static bool overlapRuled(const RuledRange& range, Element* s)
     for(Element* ss : s->children())
       if(overlapRuled(range, ss))
         return true;
+    return false;
+  }
+  // A box is taken where its left or right edge is.  Its top and bottom edges are on ruled lines: they
+  //  would be taken with the words of its first line, and with those of the line under it
+  if(s->isBox()) {
+    if(!Element::SHOW_BOXES)
+      return false;
+    const Rect r = s->boxRect();
+    for(int dl = 0; dl < range.nlines(); ++dl) {
+      const Dim ymid = range.ymin + (dl + 0.5)*range.yruling;
+      if(ymid < r.top || ymid > r.bottom) continue;
+      if((r.left > range.lstop(dl) && r.left < range.rstop(dl)) || (r.right > range.lstop(dl) && r.right < range.rstop(dl)))
+        return true;
+    }
     return false;
   }
   Rect bbox = s->bbox();

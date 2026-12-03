@@ -452,6 +452,7 @@ void ScribbleApp::loadConfig()
 {
   SvgWriter::DEFAULT_SAVE_IMAGE_SCALED = cfg->Bool("savePicScaled") ? std::max(Dim(1), gui->paintScale) : 0;
   Element::ERASE_IMAGES = cfg->Bool("eraseOnImage");
+  Element::SHOW_BOXES = cfg->Bool("showTextBoxes");
   // this should really be per-document, but stick here for now while we consider auto-detecting value
   Page::BLANK_Y_RULING = cfg->Float("blankYRuling");
 #if PLATFORM_ANDROID
@@ -1366,6 +1367,9 @@ void ScribbleApp::repaintBookmarks(bool newdoc)
 
 void ScribbleApp::doCommand(int cmd)
 {
+  // while typing, undo and redo are first those of what was typed
+  if((cmd == ID_UNDO || cmd == ID_REDO) && win->textBarUndoRedo(cmd == ID_REDO))
+    return;
   textEndAll();
   if(cmd & CLIPPING_CMD)
     clippingDoc->doCommand(cmd & ~CLIPPING_CMD);
@@ -1393,6 +1397,9 @@ void ScribbleApp::textEndAll()
 void ScribbleApp::setMode(int mode)
 {
   textEndAll();
+  // a box is not drawn unseen
+  if(mode == MODE_BOX && !Element::SHOW_BOXES)
+    win->toggleShowBoxes();
   if((scribbleMode->getMode() == MODE_PAGESEL) != (mode == MODE_PAGESEL)) {
     for(ScribbleDoc* doc : scribbleDocs) {
       doc->clearSelection();
@@ -2259,7 +2266,7 @@ void ScribbleApp::about()
   messageBox(Info, _("About Write"),
       //fstring("Write v%d.%d.%d\nBuild ID: ", major, minor, maint) + PPVALUE_TO_STRING(SCRIBBLE_REV_NUMBER)
       // the fork has its own version; keep in step with versionName in android/app/build.gradle
-      fstring("Write Typed 1.0 beta 3 (a fork of Write %d for typed text)\nBuild ID: ", major) + PPVALUE_TO_STRING(SCRIBBLE_REV_NUMBER)
+      fstring("Write Typed 1.0 beta 4 (a fork of Write %d for typed text)\nBuild ID: ", major) + PPVALUE_TO_STRING(SCRIBBLE_REV_NUMBER)
       + "; " + __DATE__ + (IS_DEBUG ? " DEBUG" : "") +
       "\nCreated by: Stylus Labs\nhttp://www.styluslabs.com"
       "\nsupport@styluslabs.com\n\nWrite is a word processor for handwriting."

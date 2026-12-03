@@ -16,6 +16,38 @@ const char* Element::CHISEL_PEN_CLASS = "write-chisel-pen";
 const char* Element::TEXT_WORD_CLASS = "write-text";
 // nominal width of the space between two typed words, in em (used where words from different lines meet)
 const Dim Element::TEXT_SPACE_EM = 0.28;
+const char* Element::BOX_CLASS = "write-box";
+bool Element::SHOW_BOXES = true;
+const Element* Element::HIDDEN_BOX = NULL;
+
+// The outline of a box is a plain stroked path, so that it is saved, erased, selected and moved as any
+//  other path; what makes it a box is its class
+Element* Element::createBox(const Rect& rect, const Element* like)
+{
+  Path2D path;
+  path.moveTo(rect.left, rect.top);
+  path.lineTo(rect.right, rect.top);
+  path.lineTo(rect.right, rect.bottom);
+  path.lineTo(rect.left, rect.bottom);
+  path.closeSubpath();
+  Element* box = new Element(new SvgPath(path));
+  box->node->addClass(BOX_CLASS);
+  box->node->setAttr<color_t>("fill", Color::NONE);
+  // a box made in place of another (grown, resized) looks like it
+  const Color color(110, 150, 200);
+  setSvgStrokeColor(box->node, like ? like->node->getColorAttr("stroke", color.color) : color);
+  Dim scale = like && like->node->hasTransform() ? like->node->getTransform().avgScale() : 1;
+  box->node->setAttr<float>("stroke-width", like ? scale*like->node->getFloatAttr("stroke-width", 1) : 1);
+  return box;
+}
+
+// the rectangle of a box: its outline, without the width of the line
+Rect Element::boxRect() const
+{
+  const Path2D& path = *static_cast<SvgPath*>(node)->path();
+  const Transform2D tf = node->totalTransform();
+  return tf.isIdentity() ? path.getBBox() : Path2D(path).transform(tf).getBBox();
+}
 
 Element::Element(SvgNode* n)
     : SvgNodeExtension(n), m_selection(NULL), m_timestamp(0), m_com(NaN, NaN)
@@ -327,6 +359,9 @@ bool Element::freeErase(const Point& prevpos, const Point& pos, Dim radius)
 {
   bool touched = false;
 
+  // a box is not cut into pieces: the stroke eraser removes it
+  if(isBox())
+    return false;
   if(isMultiStroke()) {
     for(Element* s : children())
       touched = s->freeErase(prevpos, pos, radius) || touched;
@@ -652,6 +687,10 @@ void Element::applyStyle(SvgPainter* svgp) const
     if(avgScale < 1)
       svgp->extraState().strokeOpacity *= avgScale*avgScale;
   }
+
+  // the outline of a box is shown or not, as chosen; the box is there either way
+  if((!SHOW_BOXES || this == HIDDEN_BOX) && isBox())
+    svgp->extraState().strokeOpacity = 0;
 
   // selection draw style must be applied to every graphic node individually, so we must ascend to see if any
   //  parent is selected; valid dirtyRect indicates we are drawing, as opposed to calculating bounds

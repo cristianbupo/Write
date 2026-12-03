@@ -1479,6 +1479,7 @@ void ScribbleArea::doPressEvent(const InputEvent& event)
     case MODE_INSSPACEVERT:
     case MODE_INSSPACEHORZ:
     case MODE_INSSPACERULED:
+    case MODE_BOX:
       clearSelection();
       break;
     case MODE_TEXT:
@@ -1595,6 +1596,39 @@ void ScribbleArea::doPressEvent(const InputEvent& event)
     currSelection = new Selection(currPage);  // cfg->Bool("liveSelect") ? Selection::SELMODE_NONE
     rectSelector = new RectSelector(currSelection, mZoom, false);  // no handles while selecting
     break;
+  case MODE_BOX:
+  {
+    // near an edge or a corner of a box, the edge is dragged; anywhere else, a new box starts
+    const Dim tol = currPage->yruling(true)/3;
+    Dim best = MAX_DIM;
+    boxDragElem = NULL;
+    boxDragEdges = 0;
+    for(Element* s : currPage->children()) {
+      if(!s->isBox()) continue;
+      const Rect r = s->boxRect();
+      if(!Rect(r).pad(tol).contains(pos)) continue;
+      const Dim dl = std::abs(pos.x - r.left), dr = std::abs(pos.x - r.right);
+      const Dim dt = std::abs(pos.y - r.top), db = std::abs(pos.y - r.bottom);
+      int edges = 0;
+      if(std::min(dl, dr) < tol) edges |= dl < dr ? BOX_LEFT : BOX_RIGHT;
+      if(std::min(dt, db) < tol) edges |= dt < db ? BOX_TOP : BOX_BOTTOM;
+      const Dim d = std::min(std::min(dl, dr), std::min(dt, db));
+      if(edges && d < best) {
+        best = d;
+        boxDragElem = s;
+        boxDragEdges = edges;
+      }
+    }
+    boxDragStart = boxDragElem ? boxDragElem->boxRect() : Rect::ltrb(pos.x, pos.y, pos.x, pos.y);
+    boxDragRect = boxDragElem ? boxDragStart : Rect();
+    if(boxDragElem) {
+      // drawn by the tool while it is dragged
+      Element::HIDDEN_BOX = boxDragElem;
+      boxDragElem->node->setDirty(SvgNode::PIXELS_DIRTY);
+      scribbleDoc->updateCurrStroke(Rect(boxDragStart).pad(2));
+    }
+    break;
+  }
   case MODE_SELECTRULED:
     currSelection = new Selection(currPage);
     ruledSelector = new RuledSelector(currSelection, selColMode);
@@ -1756,6 +1790,14 @@ void ScribbleArea::doMoveEvent(const InputEvent& event)
     // selection can either grow or shrink - dirty rect of union of before and after!
     rectSelector->selectRect(initialPos.x, initialPos.y, pos.x, pos.y);
     break;
+  case MODE_BOX:
+  {
+    if(boxDragRect.isValid())
+      scribbleDoc->updateCurrStroke(Rect(boxDragRect).pad(2));
+    boxDragRect = boxDragUpdate(pos);
+    scribbleDoc->updateCurrStroke(Rect(boxDragRect).pad(2));
+    break;
+  }
   case MODE_SELECTRULED:
     // force redraw of selection BG
     ruledSelector->selectRuled(initialPos.x, initialLine, pos.x, line);
@@ -2069,6 +2111,21 @@ void ScribbleArea::doReleaseEvent(const InputEvent& event)
   case MODE_SELECTRECT:
     rectSelector->drawHandles = true;
     break;
+  case MODE_BOX:
+  {
+    // a box of at least one line, two line heights wide; a resized box is a new outline in place of the old
+    const Dim yruling = currPage->yruling(true);
+    const Rect r = boxDragRect;
+    Element* old = boxDragElem;
+    boxDragEnd();
+    if(r.isValid() && r.width() > 1.99*yruling && r.height() > 0.99*yruling && !(old && old->boxRect() == r)) {
+      Element* box = Element::createBox(r, old);
+      currPage->addStroke(box, old);
+      if(old)
+        currPage->removeStroke(old);
+    }
+    break;
+  }
   case MODE_SELECTRULED:
     // lasso and ruled selectors don't support any interaction, so always convert to rect sel for now
     if(currSelection->count() > 0) {
@@ -2288,6 +2345,63 @@ void ScribbleArea::doReleaseEvent(const InputEvent& event)
   scribbleDoc->scribbleDone();
 }
 
+// Box tool: the rectangle for the pointer at pos.  Top and bottom are on ruled lines, so that a box holds
+//  whole lines; on a page without ruling, its height is a whole number of lines
+Rect ScribbleArea::boxDragUpdate(Point pos) const
+{
+  const Dim yruling = currPage->yruling(true);
+  const bool ruled = currPage->yruling() > 0;
+  pos.x = std::max(Dim(0), std::min(pos.x, currPage->width()));
+  pos.y = std::max(Dim(0), std::min(pos.y, currPage->height()));
+  auto nlines = [&](Dim dy){ return yruling*std::max(1.0, std::round(dy/yruling)); };
+  auto snap = [&](Dim y){ return currPage->getYforLine(currPage->getLine(y + yruling/2)); };
+  Rect r = boxDragStart;
+  if(!boxDragElem) {
+    r = Rect::ltrb(std::min(r.left, pos.x), std::min(r.top, pos.y), std::max(r.left, pos.x), std::max(r.top, pos.y));
+    if(ruled) {
+      r.top = currPage->getYforLine(currPage->getLine(r.top));
+      r.bottom = currPage->getYforLine(currPage->getLine(r.bottom - 0.01*yruling) + 1);
+    }
+    else
+      r.bottom = r.top + nlines(r.height());
+    return r;
+  }
+  if(boxDragEdges & BOX_LEFT)
+    r.left = std::min(pos.x, r.right - 2*yruling);
+  if(boxDragEdges & BOX_RIGHT)
+    r.right = std::max(pos.x, r.left + 2*yruling);
+  if(boxDragEdges & BOX_TOP)
+    r.top = ruled ? std::min(snap(pos.y), r.bottom - yruling) : r.bottom - nlines(r.bottom - pos.y);
+  if(boxDragEdges & BOX_BOTTOM)
+    r.bottom = ruled ? std::max(snap(pos.y), r.top + yruling) : r.top + nlines(pos.y - r.top);
+  return r;
+}
+
+void ScribbleArea::boxDragEnd()
+{
+  if(boxDragRect.isValid())
+    scribbleDoc->updateCurrStroke(Rect(boxDragRect).pad(2));
+  if(boxDragElem) {
+    Element::HIDDEN_BOX = NULL;
+    boxDragElem->node->setDirty(SvgNode::PIXELS_DIRTY);
+    scribbleDoc->updateCurrStroke(Rect(boxDragStart).pad(2));
+  }
+  boxDragElem = NULL;
+  boxDragEdges = 0;
+  boxDragRect = Rect();
+}
+
+// the rectangle that the box tool is dragging; painter is in page coordinates
+void ScribbleArea::boxDrawDrag(Painter* painter)
+{
+  if(!boxDragRect.isValid() || boxDragRect.width() <= 0 || boxDragRect.height() <= 0)
+    return;
+  Element* box = Element::createBox(boxDragRect, boxDragElem);
+  box->node->removeClass(Element::BOX_CLASS);  // shown also when the outlines of boxes are not
+  SvgPainter(painter).drawNode(box->node);
+  box->deleteNode();
+}
+
 // For stroke, erase, insert space, and move selection, cancel is equiv to release + undo
 // But we still need cancel for pan and select
 void ScribbleArea::doCancelAction(bool refresh)
@@ -2336,6 +2450,9 @@ void ScribbleArea::doCancelAction(bool refresh)
   case MODE_SELECTPATH:
     // note that we have not called shrink() yet here!
     clearSelection();
+    break;
+  case MODE_BOX:
+    boxDragEnd();
     break;
   case MODE_MOVESELFREE:
   case MODE_MOVESELRULED:
@@ -2722,6 +2839,7 @@ void ScribbleArea::drawScreen(Painter* painter, const Rect& dirty)
   if(currStroke)
     SvgPainter(painter).drawNode(currStroke->node);
   textDrawCaret(painter);
+  boxDrawDrag(painter);
 
   if(currSelection && currSelection->drawType() == Selection::STROKEDRAW_SEL
       && (currSelPageNum == currPageNum || viewMode != VIEWMODE_SINGLE)) {

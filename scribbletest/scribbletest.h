@@ -98,6 +98,11 @@ private:
   int dirtyCount();
   void test23();
   void test24();
+  void typeChars(const char* s);
+  bool barKey(int key, int mod);
+  int countTyped(const char* word);
+  void test25();
+  void test26();
   Point typedWordPos(const char* word, int nth = 0);
   void snap(const char* name);
   void synctest01();

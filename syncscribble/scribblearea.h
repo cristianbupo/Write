@@ -91,6 +91,7 @@ public:
   bool textUpdate(const char* text, int cursor, int selstart = -1, int selend = -1);
   bool textSelection(int* start, int* end) const;
   void textEnd(bool keepinput = false);
+  void textCheckpoint();
   int textMoveLine(int dir);
   bool textEdgeMove(int dir, bool remove);
   void doLongPressAction(Point pos) override;
@@ -246,6 +247,15 @@ protected:
   bool textLongPressed = false;
   Point textLongPressPos;
   Element* textWordAt(Point pos, bool* after) const;
+  // box tool: the rectangle being dragged, and the box whose edges are dragged, if it is one
+  enum { BOX_LEFT = 1, BOX_TOP = 2, BOX_RIGHT = 4, BOX_BOTTOM = 8 };
+  Rect boxDragRect;
+  Rect boxDragStart;
+  Element* boxDragElem = NULL;
+  int boxDragEdges = 0;
+  Rect boxDragUpdate(Point pos) const;
+  void boxDragEnd();
+  void boxDrawDrag(Painter* painter);
 
   // for groupStrokes
   std::vector<Element*> recentStrokes;

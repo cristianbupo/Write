@@ -123,10 +123,11 @@ void MainWindow::refreshCommonUI(ScribbleDoc* doc, const UIState* uiState)
     setTitle(winTitle.substr(1).c_str());
   //actionReset_Zoom->setEnabled(uiState->zoom != 1);  // UI doesn't always refresh on zoom
   actionSave->setEnabled(doc->isModified() || PLATFORM_EMSCRIPTEN);  // don't know if user canceled download
-  actionUndo->setEnabled(doc->canUndo());
-  actionRedo->setEnabled(doc->canRedo());
+  // what is being typed has undo steps of its own
+  actionUndo->setEnabled(doc->canUndo() || textBarCanUndo());
+  actionRedo->setEnabled(doc->canRedo() || textBarCanRedo());
   // we're not going to bother changing tooltip text anymore
-  undoRedoBtn->setEnabled(doc->canUndo() || doc->canRedo());
+  undoRedoBtn->setEnabled(doc->canUndo() || doc->canRedo() || textBarCanUndo() || textBarCanRedo());
 
   actionCut->setEnabled(uiState->activeSel || uiState->pageSel);
   actionCopy->setEnabled(uiState->activeSel || uiState->pageSel);
@@ -278,6 +279,7 @@ Action* MainWindow::modeToAction(int mode)
     case MODE_INSSPACEVERT:  return actionInsert_Space_Vert;
     case MODE_PAGESEL:  return actionSelect_Pages;
     case MODE_TEXT:  return actionText;
+    case MODE_BOX:  return actionBox;
     default: return NULL;
   }
 }
@@ -332,7 +334,7 @@ void MainWindow::updateMode()
     if(checkedSubMode)
       checkedSubMode->setChecked(false);
     checkedSubMode = NULL;
-    if(mode == MODE_TEXT && actionTools_Menu->visible() && actionTools_Menu->icon() != action->icon())
+    if((mode == MODE_TEXT || mode == MODE_BOX) && actionTools_Menu->visible() && actionTools_Menu->icon() != action->icon())
       actionTools_Menu->setIcon(action->icon());
   }
   bool showtextbar = mode == MODE_TEXT || textArea;
@@ -389,6 +391,18 @@ void MainWindow::toggleInvertColors()
   bool invert = !actionInvertColors->checked();
   actionInvertColors->setChecked(invert);
   ScribbleApp::cfg->set("invertColors", invert);
+  redraw();
+}
+
+// outlines of the text boxes: shown or not; the boxes are there either way
+void MainWindow::toggleShowBoxes()
+{
+  bool show = !actionShow_Boxes->checked();
+  actionShow_Boxes->setChecked(show);
+  ScribbleApp::cfg->set("showTextBoxes", show);
+  Element::SHOW_BOXES = show;
+  for(ScribbleDoc* doc : app->scribbleDocs)
+    doc->repaintAll();
   redraw();
 }
 
@@ -791,7 +805,7 @@ void MainWindow::createToolBars()
   auto tbcfg = splitStr<std::vector>(tbscfg[0].c_str(), ',', true);
 
   Toolbar* tb = vertToolbar ? createVertToolbar() : createToolbar();
-  Widget* stretch = NULL, *eraseBtn = NULL, *selectBtn = NULL, *insSpaceBtn = NULL, *textBtn = NULL, *toolsBtn = NULL;
+  Widget* stretch = NULL, *eraseBtn = NULL, *selectBtn = NULL, *insSpaceBtn = NULL, *textBtn = NULL, *boxBtn = NULL, *toolsBtn = NULL;
   Menubar* toolsToolbar = NULL;
   auto addTBWidget = [this](Widget* w, int priority) {
     w->node->setAttr<int>("ui-priority", priority);
@@ -847,6 +861,7 @@ void MainWindow::createToolBars()
       selectBtn = toolsToolbar->addAction(actionSelect);
       insSpaceBtn = toolsToolbar->addAction(actionInsert_Space);
       textBtn = toolsToolbar->addAction(actionText);
+      boxBtn = toolsToolbar->addAction(actionBox);
       toolsToolbar->node->setAttribute("box-anchor", "");  // no stretching for this subtoolbar!
       toolsBtn = toolsToolbar->addAction(actionTools_Menu);  // for size adjustment
       toolsBtn->setVisible(false);
@@ -890,6 +905,7 @@ void MainWindow::createToolBars()
       selectBtn->setVisible(true);
       insSpaceBtn->setVisible(true);
       textBtn->setVisible(true);
+      boxBtn->setVisible(true);
     }
     adjtb->repeatLayout(dest);
     while(stretch->node->bounds().width() < 1) {
@@ -914,6 +930,7 @@ void MainWindow::createToolBars()
           selectBtn->setVisible(false);
           insSpaceBtn->setVisible(false);
           textBtn->setVisible(false);
+          boxBtn->setVisible(false);
         }
         else
           tbWidgets[nextAdjIdx]->setVisible(false);
@@ -951,6 +968,35 @@ void MainWindow::createTextBar()
   textBarEdit->sdlHandlers.clear();
   textBarEdit->addHandler([this](SvgGui* gui, SDL_Event* event){
     bool active = textArea && textArea->textActive();
+    // The edit takes every key for itself.  Shortcuts of the application (save, zoom, ...) are passed
+    //  on instead; undo and redo are done here, since the undo of the edit does not know what the page
+    //  sets in it
+    if(event->type == SDL_KEYDOWN) {
+      SDL_Keycode k = event->key.keysym.sym;
+      Uint16 mod = event->key.keysym.mod;
+      bool kctrl = mod & KMOD_CTRL, kalt = mod & (KMOD_ALT | KMOD_GUI);
+      if(kctrl && !kalt && (k == SDLK_z || k == SDLK_y)) {
+        bool redo = k == SDLK_y || (mod & KMOD_SHIFT);
+        if(!textBarUndoRedo(redo)) {
+          // nothing typed to take back: the history of the document, if it has any
+          ScribbleDoc* doc = app->activeDoc();
+          if(doc && (redo ? doc->canRedo() : doc->canUndo()))
+            app->doCommand(redo ? ID_REDO : ID_UNDO);
+        }
+        return true;
+      }
+      bool editkey = k == SDLK_a || k == SDLK_c || k == SDLK_x || k == SDLK_v || k == SDLK_LEFT
+          || k == SDLK_RIGHT || k == SDLK_UP || k == SDLK_DOWN || k == SDLK_HOME || k == SDLK_END
+          || k == SDLK_BACKSPACE || k == SDLK_DELETE || k == SDLK_INSERT || k == SDLK_RETURN || k == SDLK_KP_ENTER;
+      bool modkey = k == SDLK_LCTRL || k == SDLK_RCTRL || k == SDLK_LALT || k == SDLK_RALT || k == SDLK_LGUI
+          || k == SDLK_RGUI || k == SDLK_LSHIFT || k == SDLK_RSHIFT || k == SDLK_MODE;
+      if(!modkey && (kalt || (kctrl && !editkey) || (k >= SDLK_F1 && k <= SDLK_F12)
+          || k == SDLK_PAGEUP || k == SDLK_PAGEDOWN))
+        return false;
+    }
+    // text that comes with such a key (on Linux, for some keys) is not typed
+    if(event->type == SDL_TEXTINPUT && (SDL_GetModState() & KMOD_CTRL) && !(SDL_GetModState() & KMOD_ALT))
+      return true;
     SDL_Keycode key = active && event->type == SDL_KEYDOWN ? event->key.keysym.sym : SDLK_UNKNOWN;
     bool ctrl = key != SDLK_UNKNOWN && (event->key.keysym.mod & KMOD_CTRL);
     // keys that the page handles instead of the text edit
@@ -1108,6 +1154,34 @@ void MainWindow::textBarSync()
   textBarSelection(&s0, &s1);
   if(!textArea || textBarBusy || (cursor == textBarCursor && s == textBarText && s0 == textBarSel0 && s1 == textBarSel1))
     return;
+  bool textchanged = s != textBarText;
+  if(textchanged && !textBarRestoring) {
+    // Undo list of the session: the state before a change is kept when the change starts a new step.
+    //  Typing goes on in the same step until a new word starts, deleting as long as it continues at
+    //  the same place; anything else (a paste, a new line, a replaced selection) is a step of its own
+    int n0 = countChars(textBarText), n1 = countChars(s);
+    int kind = TEXTBAR_EDIT_OTHER;
+    bool newword = false;
+    if(n1 == n0 + 1 && cursor == textBarCursor + 1 && textBarSel0 < 0) {
+      kind = TEXTBAR_EDIT_TYPING;
+      auto issep = [&](int nth){
+        if(nth < 0) return true;
+        size_t a = charOffset(s, nth), b = charOffset(s, nth + 1);
+        std::string c = s.substr(a, b - a);
+        return c == " " || c == TEXT_BAR_BREAK;
+      };
+      newword = !issep(cursor - 1) && issep(cursor - 2);
+    }
+    else if(n1 == n0 - 1 && textBarSel0 < 0)
+      kind = TEXTBAR_EDIT_DELETING;
+    if(kind == TEXTBAR_EDIT_OTHER || kind != textBarEditKind || textBarCursor != textBarEditCursor || newword) {
+      textBarUndoList.push_back({textBarText, textBarCursor});
+      if(textBarUndoList.size() > 1000)
+        textBarUndoList.erase(textBarUndoList.begin());
+    }
+    textBarRedoList.clear();
+    textBarEditKind = kind;
+  }
   textBarText = s;
   textBarCursor = cursor;
   textBarSel0 = s0;
@@ -1121,6 +1195,49 @@ void MainWindow::textBarSync()
     textBarEdit->setCursorPos(textBarCursor);
   }
   textBarBusy = false;
+  if(textchanged) {
+    textBarEditCursor = textBarCursor;
+    textBarUndoChanged();
+  }
+}
+
+// Undo or redo of what was typed in the session; false if there is nothing to take back (the history
+//  of the document is next), true also for a redo that has nothing to do while typing goes on
+bool MainWindow::textBarUndoRedo(bool redo)
+{
+  if(!textArea || !textArea->textActive())
+    return false;
+  std::vector<TextBarState>& from = redo ? textBarRedoList : textBarUndoList;
+  std::vector<TextBarState>& to = redo ? textBarUndoList : textBarRedoList;
+  if(from.empty())
+    return redo && !textBarUndoList.empty();
+  TextBarState st = from.back();
+  from.pop_back();
+  to.push_back({textBarEdit->text(), textBarEdit->getCursorPos()});
+  textBarRestoring = true;
+  textBarBusy = true;
+  textBarEdit->setText(st.text.c_str());
+  textBarEdit->setCursorPos(st.cursor);
+  textBarBusy = false;
+  textBarSync();
+  textBarRestoring = false;
+  textBarEditKind = TEXTBAR_EDIT_NONE;
+  textBarUndoChanged();
+  return true;
+}
+
+bool MainWindow::textBarCanUndo() const { return textArea && !textBarUndoList.empty(); }
+bool MainWindow::textBarCanRedo() const { return textArea && !textBarRedoList.empty(); }
+
+// the undo and redo buttons also stand for what was typed
+void MainWindow::textBarUndoChanged()
+{
+  ScribbleDoc* doc = app->activeDoc();
+  bool canundo = textBarCanUndo() || (doc && doc->canUndo());
+  bool canredo = textBarCanRedo() || (doc && doc->canRedo());
+  actionUndo->setEnabled(canundo);
+  actionRedo->setEnabled(canredo);
+  undoRedoBtn->setEnabled(canundo || canredo);
 }
 
 // The edit reports its cursor and selection after every change (see PLATFORM_setImeText), also those
@@ -1155,7 +1272,9 @@ void MainWindow::textBarInsert(const std::string& ins)
   textBarEdit->setText(s.c_str());
   textBarEdit->setCursorPos(s0 + countChars(ins));
   textBarBusy = false;
+  textBarEditKind = TEXTBAR_EDIT_NONE;  // an undo step of its own
   textBarSync();
+  textBarEditKind = TEXTBAR_EDIT_OTHER;
 }
 
 // paste the text of the clipboard at the caret
@@ -1186,6 +1305,9 @@ void MainWindow::textBarBegin(ScribbleArea* area)
   textBarText = textToBar(area->textInitial());
   textBarCursor = area->textInitialCursor();
   textBarSel0 = textBarSel1 = -1;
+  textBarUndoList.clear();
+  textBarRedoList.clear();
+  textBarEditKind = TEXTBAR_EDIT_NONE;
   textBarBusy = true;
   textBarEdit->setEmptyText("");
   textBarEdit->setText(textBarText.c_str());
@@ -1209,6 +1331,8 @@ void MainWindow::textBarEnd()
   textBarText.clear();
   textBarCursor = 0;
   textBarSel0 = textBarSel1 = -1;
+  textBarUndoList.clear();
+  textBarRedoList.clear();
   textBarBusy = true;
   textBarEdit->setText("");
   textBarBusy = false;
@@ -1479,6 +1603,13 @@ void MainWindow::setupActions()
   actionText->setCheckable(true);
   actionText->tooltip = _("Type text on the lines\nTap typed text to edit it");
 
+  actionBox = createAction("actionBox", "Text Box", ":/icons/ic_menu_box.svg", "", SLOT(setMode(MODE_BOX)));
+  actionBox->setCheckable(true);
+  actionBox->tooltip = _("Drag a box: text typed in it wraps at its edges\nDrag an edge of a box to resize it");
+  actionShow_Boxes = createAction("actionShow_Boxes", "Show Text Boxes", "", "", [this](){ toggleShowBoxes(); });
+  actionShow_Boxes->setCheckable(true);
+  actionShow_Boxes->setChecked(ScribbleApp::cfg->Bool("showTextBoxes"));
+
   // populate tool menus
   // add custom pens to draw menu
   for(size_t ii = 0; ii < cfg->pens.size(); ii++) {
@@ -1510,6 +1641,7 @@ void MainWindow::setupActions()
   actionSelect->setPriority(Action::NormalPriority + 2);
   actionInsert_Space->setPriority(Action::NormalPriority + 2);
   actionText->setPriority(Action::NormalPriority + 2);
+  actionBox->setPriority(Action::NormalPriority + 2);
   // paste is more important than copy, cut, etc. assuming popup sel menu is enabled
   actionPaste->setPriority(Action::NormalPriority + 1);
 
@@ -1528,6 +1660,7 @@ void MainWindow::setupActions()
   toolsmenu->addAction(actionRuled_Insert_Space);
   toolsmenu->addSeparator();
   toolsmenu->addAction(actionText);
+  toolsmenu->addAction(actionBox);
   // action for menu
   actionTools_Menu = createAction("actionTools_Menu", "Tools Menu", "", "", [this](){app->setMode(toolsMenuMode);});
   // need an initial icon for tools menu to be shown by toolbar editor
@@ -1597,6 +1730,7 @@ void MainWindow::setupActions()
   // Qt uses immersive mode (sticky) for fullscreen on Android 4.4+; hides status bar on earlier versions
   viewmenu->addAction(actionFullscreen);
   viewmenu->addAction(actionInvertColors);
+  viewmenu->addAction(actionShow_Boxes);
 
   Action* selactions[] = {actionCut, actionCopy, actionPaste, actionDupSel, actionDelete_Selection,
       actionUngroup, actionInvert_Selection, actionSelect_All, actionCreate_Link};  //actionSelect_Similar

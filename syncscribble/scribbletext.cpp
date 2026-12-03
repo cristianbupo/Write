@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <map>
 #include <memory>
 #include <set>
@@ -94,6 +95,15 @@ struct ScribbleArea::TextSession
   };
 
   Page* page = NULL;
+  // The region of the session: a box, or the page.  It sets the left and right limits of the text and
+  //  which elements are read; the lines are those of the page in both cases
+  Element* box = NULL;
+  Rect boxRect;  // of the box, when the session started
+  int boxTop = 0, boxBottom = 0;  // its first and last line
+  Dim regionRight = 0;  // right edge of the box
+  int tailLast = 0;  // last line of the content below the lines read
+  int grow = 0;  // lines by which the box has to grow to hold its content
+  Selection* under = NULL;  // what lies under the box in the page: moves down as the box grows
   bool label = false;  // on a line of a drawing
   int firstLine = 0, lastLine = 0;  // lines read from the page
   int shift = 0;  // lines by which the first line is moved (empty line above removed)
@@ -128,7 +138,10 @@ struct ScribbleArea::TextSession
   Rect selRect;  // area drawn for them
   Element* pilcrow = NULL;
 
-  Dim rightLimit() const { return label ? MAX_DIM : page->width() - 0.5*minWordGap; }
+  Dim rightLimit() const { return label ? MAX_DIM : (box ? regionRight : page->width()) - 0.5*minWordGap; }
+  Rect grownBox() const;
+  // x for a point of the region: the caret can be beyond the edge of a box (spaces at the end of a line)
+  Dim regionX(Dim x) const { return box ? std::max(boxRect.left + 1, std::min(x, boxRect.right - 1)) : x; }
   Dim gapFor(bool aink, bool bink, int nsp) const;
   int spacesFor(bool aink, bool bink, Dim gap) const;
   void measure(Word* w, Element* el, Dim width);
@@ -160,6 +173,38 @@ static void setPendingOffset(Element* s, Point offset)
   if(!approxEq(offset, old, 0.01))
     s->applyTransform(ScribbleTransform().translate(offset - old));
 }
+
+// The boxes of a page.  Nothing links an element to a box: it belongs to the smallest box that contains
+//  its center
+struct PageBoxes
+{
+  std::vector<std::pair<Element*, Rect>> boxes;
+
+  PageBoxes(Page* page)
+  {
+    for(Element* s : page->children())
+      if(s->isBox()) boxes.push_back({s, s->boxRect()});
+  }
+  Element* at(Point p) const
+  {
+    Element* best = NULL;
+    Dim area = MAX_DIM;
+    for(auto& b : boxes) {
+      if(b.second.contains(p) && b.second.width()*b.second.height() < area) {
+        best = b.first;
+        area = b.second.width()*b.second.height();
+      }
+    }
+    return best;
+  }
+  Element* of(Element* s) const { return boxes.empty() || s->isBox() ? NULL : at(s->com()); }
+  Rect rect(Element* box) const
+  {
+    for(auto& b : boxes)
+      if(b.first == box) return b.second;
+    return Rect();
+  }
+};
 
 // gap for nsp spaces between two words, and the number of spaces for a gap.  A handwritten word keeps a
 //  word gap to its neighbors even with no space in the text
@@ -461,6 +506,32 @@ void ScribbleArea::TextSession::place()
       setPendingOffset(s, Point(0, dy));
     tail->invalidateBBox();
   }
+  // a box grows with its content, by whole lines, and pushes down what is under it
+  if(box) {
+    int bottom = endLine;
+    if(tail && tail->count() > 0)
+      bottom = std::max(bottom, tailLast + endLine - lastLine + tailExtra);
+    for(auto& w : words)
+      bottom = std::max(bottom, w->line);
+    int newgrow = std::max(0, bottom - boxBottom);
+    if(newgrow != grow) {
+      grow = newgrow;
+      // the outline is drawn by the session while it differs from the one in the page
+      Element::HIDDEN_BOX = grow > 0 ? box : NULL;
+      box->node->setDirty(SvgNode::PIXELS_DIRTY);
+    }
+    for(Element* s : under->strokes)
+      setPendingOffset(s, Point(0, grow*yruling));
+    under->invalidateBBox();
+  }
+}
+
+// the box of the session as its content needs it
+Rect ScribbleArea::TextSession::grownBox() const
+{
+  Rect r = boxRect;
+  r.bottom += grow*page->yruling(true);
+  return r;
 }
 
 // is there anything to change in the page?
@@ -472,6 +543,8 @@ bool ScribbleArea::TextSession::changed() const
     if(!w->original() || w->line != w->line0 || std::abs(w->left - w->left0) > 0.01)
       return true;
   }
+  if(grow > 0)
+    return true;
   return tail && tail->count() > 0 && endLine - lastLine + tailExtra != 0;
 }
 
@@ -486,7 +559,10 @@ Rect ScribbleArea::TextSession::extent() const
     bottom = std::max(bottom, w->line);
     right = std::max(right, w->left + w->width);
   }
-  return Rect::ltrb(0, page->getYforLine(top) - yruling, right + yruling, page->getYforLine(bottom + 1) + yruling);
+  Rect r = Rect::ltrb(0, page->getYforLine(top) - yruling, right + yruling, page->getYforLine(bottom + 1) + yruling);
+  if(box)
+    r.rectUnion(grownBox().pad(yruling));
+  return r;
 }
 
 Rect ScribbleArea::TextSession::wordsBBox() const
@@ -555,20 +631,58 @@ bool ScribbleArea::textBegin(Point pos, int place)
   ts->minWordGap = reflowWordSep * yruling;
   bool after = false;
   Element* hit = textWordAt(pos, &after);
-  // on an unruled page, lines are defined for the session: by the typed word at pos, else centered on pos
+  // the region of the session: the box at pos, else the page; a word of another region is not its business
+  const PageBoxes boxes(page);
+  ts->box = boxes.at(pos);
+  if(hit && boxes.of(hit) != ts->box)
+    hit = NULL;
+  if(ts->box) {
+    ts->boxRect = boxes.rect(ts->box);
+    ts->regionRight = ts->boxRect.right;
+  }
+  // on an unruled page, lines are defined for the session: from the top of the box; on the page, by the
+  //  typed word at pos, else centered on pos
   if(page->yruling() == 0) {
-    Dim linetop = (hit ? hit->com().y : pos.y) - yruling/2;
+    Dim linetop = ts->box ? ts->boxRect.top : (hit ? hit->com().y : pos.y) - yruling/2;
     page->yRuleOffset = linetop - yruling*floor(linetop/yruling);
   }
   ts->yRuleOffset = page->yRuleOffset;
-  const int tapline = hit && page->yruling() == 0 ? page->getLine(hit) : page->getLine(pos.y);
+  int tapline = hit && page->yruling() == 0 ? page->getLine(hit) : page->getLine(pos.y);
+  // the lines of a box: those with their middle in it (all of them, for a box made with the box tool)
+  int lo = INT_MIN, hi = INT_MAX;
+  if(ts->box) {
+    lo = page->getLine(ts->boxRect.top + 0.5*yruling);
+    hi = page->getLine(ts->boxRect.bottom - 0.5*yruling);
+    if(hi < lo)
+      lo = hi = page->getLine(ts->boxRect.center().y);
+    tapline = std::max(lo, std::min(tapline, hi));
+    ts->boxTop = lo;
+    ts->boxBottom = hi;
+  }
+  // line of an element for what is above and below: an element in a box goes with the box
+  auto regionLine = [&](Element* s){
+    Element* b = s->isBox() ? s : boxes.of(s);
+    return b && b != ts->box ? page->getLine(boxes.rect(b).top + 0.01*yruling) : page->getLine(s);
+  };
 
-  // content of each line, and the lines of drawings
+  // content of each line, and the lines of drawings.  Only what belongs to the region is read; on the
+  //  page, the lines of a box are lines of a drawing
   std::map<int, std::vector<Element*>> lines;
   std::set<int> drawing;
   for(Element* s : page->children()) {
     if(s->isBookmark()) continue;
-    lines[page->getLine(s)].push_back(s);
+    if(s->isBox()) {
+      if(!ts->box) {
+        Rect b = boxes.rect(s);
+        for(int l = page->getLine(b.top + 0.01*yruling); l <= page->getLine(b.bottom - 0.01*yruling); ++l)
+          drawing.insert(l);
+      }
+      continue;
+    }
+    if(boxes.of(s) != ts->box) continue;
+    const int sline = page->getLine(s);
+    if(sline < lo || sline > hi) continue;
+    lines[sline].push_back(s);
     Rect b = s->bbox();
     if(!s->isTextWord() && (b.height() > TEXT_DRAWING_LINES*yruling || s->node->type() == SvgNode::IMAGE)) {
       for(int l = page->getLine(b.top + 0.01*yruling); l <= page->getLine(b.bottom - 0.01*yruling); ++l)
@@ -590,10 +704,10 @@ bool ScribbleArea::textBegin(Point pos, int place)
   ts->label = drawing.count(tapline) > 0;
   int first = tapline, last = tapline;
   if(!ts->label) {
-    while(lines.count(first - 1) && !drawing.count(first - 1)) --first;
-    while(lines.count(last + 1) && !drawing.count(last + 1)) ++last;
-    ts->emptyAbove = first > 0 && !lines.count(first - 1) && !drawing.count(first - 1);
-    ts->emptyBelow = !lines.count(last + 1) && !drawing.count(last + 1);
+    while(first > lo && lines.count(first - 1) && !drawing.count(first - 1)) --first;
+    while(last < hi && lines.count(last + 1) && !drawing.count(last + 1)) ++last;
+    ts->emptyAbove = first > std::max(lo, 0) && !lines.count(first - 1) && !drawing.count(first - 1);
+    ts->emptyBelow = last < hi && !lines.count(last + 1) && !drawing.count(last + 1);
     ts->drawingAbove = drawing.count(first - 1) > 0;
   }
   ts->firstLine = first;
@@ -728,21 +842,80 @@ bool ScribbleArea::textBegin(Point pos, int place)
     }
     if(!std::isnan(refleft) && std::abs(pos.x - refleft) < 2*yruling)
       ts->anchorLeft = refleft;
-    else if(pos.x < page->marginLeft() + 2*yruling)
-      ts->anchorLeft = page->marginLeft() + ts->minWordGap;
+    else if(pos.x < (ts->box ? ts->boxRect.left : page->marginLeft()) + 2*yruling)
+      ts->anchorLeft = (ts->box ? ts->boxRect.left : page->marginLeft()) + ts->minWordGap;
   }
   else if(ts->label && labelwords.empty())
     ts->anchorPos = 0;
   ts->firstLeft = ts->words.empty() ? ts->anchorLeft : ts->words.front()->left0;
 
-  // content below
+  // content below: of the page, or of the box
   if(!ts->label) {
     ts->tail = new Selection(page, Selection::STROKEDRAW_NORMAL);
+    ts->tailLast = last;
     for(Element* s : page->children()) {
-      if(page->getLine(s) > last && !s->selection())
+      if(ts->box && (s->isBox() || s->isBookmark() || boxes.of(s) != ts->box)) continue;
+      if(regionLine(s) > last && !s->selection()) {
         ts->tail->addStroke(s);
+        ts->tailLast = std::max(ts->tailLast, page->getLine(s->bbox().bottom - 0.01*yruling));
+      }
     }
     ts->emptyBelow = ts->emptyBelow && ts->tail->count() > 0;
+  }
+  // What a box pushes down when it grows: what is under it in the page, and what is under that.  A box
+  //  goes with what is in it, and the words that follow each other on a line go together
+  if(ts->box) {
+    ts->under = new Selection(page, Selection::STROKEDRAW_NORMAL);
+    struct Item { Rect r; std::vector<Element*> els; };
+    std::vector<Item> items;
+    std::map<Element*, size_t> boxitem;
+    std::map<int, std::vector<Element*>> loose;
+    for(auto& b : boxes.boxes) {
+      if(b.first == ts->box) continue;
+      boxitem[b.first] = items.size();
+      items.push_back({b.second, {b.first}});
+    }
+    for(Element* s : page->children()) {
+      if(s->isBox() || s->selection()) continue;
+      Element* b = boxes.of(s);
+      if(b == ts->box) continue;
+      if(b)
+        items[boxitem[b]].els.push_back(s);
+      else if(s->bbox().height() > TEXT_DRAWING_LINES*yruling)
+        items.push_back({s->bbox(), {s}});
+      else
+        loose[page->getLine(s)].push_back(s);
+    }
+    for(auto& l : loose) {
+      std::stable_sort(l.second.begin(), l.second.end(),
+          [](Element* a, Element* b){ return a->bbox().left < b->bbox().left; });
+      const Dim top = page->getYforLine(l.first);
+      Dim right = 0;
+      bool start = true;
+      for(Element* s : l.second) {
+        Rect b = s->bbox();
+        if(start || b.left - right > 2*yruling)
+          items.push_back({Rect::ltrb(b.left, top, b.right, top + yruling), {}});
+        items.back().els.push_back(s);
+        items.back().r.right = right = start ? b.right : std::max(right, b.right);
+        start = false;
+      }
+    }
+    std::stable_sort(items.begin(), items.end(), [](const Item& a, const Item& b){ return a.r.top < b.r.top; });
+    std::vector<Rect> pushers = {ts->boxRect};
+    for(const Item& it : items) {
+      bool pushed = false;
+      for(const Rect& p : pushers) {
+        if(it.r.top > p.bottom - 0.25*yruling && it.r.right > p.left && it.r.left < p.right) {
+          pushed = true;
+          break;
+        }
+      }
+      if(!pushed) continue;
+      pushers.push_back(it.r);
+      for(Element* s : it.els)
+        ts->under->addStroke(s);
+    }
   }
 
   ts->text = text;
@@ -821,6 +994,11 @@ void ScribbleArea::textRefresh(bool layout)
   Rect bbox = ts->wordsBBox();
   if(ts->tail && ts->tail->count() > 0)
     bbox.rectUnion(ts->tail->getBBox());
+  if(ts->box) {
+    bbox.rectUnion(ts->grownBox());
+    if(ts->under->count() > 0)
+      bbox.rectUnion(ts->under->getBBox());
+  }
   if(bbox.isValid())
     growPage(bbox, 0, -1, true);
 
@@ -907,7 +1085,7 @@ int ScribbleArea::textMoveLine(int dir)
   }
   if(best >= 0)
     return best;
-  Point p(c.x, ts->page->getYforLine(c.line + dir) + yruling/2);
+  Point p(ts->regionX(c.x), ts->page->getYforLine(c.line + dir) + yruling/2);
   if(p.y < 0 || p.y > ts->page->height())
     return ts->cursor;
   textEnd(true);
@@ -930,7 +1108,7 @@ bool ScribbleArea::textEdgeMove(int dir, bool remove)
   const Dim yruling = page->yruling(true);
   const TextSession::CaretPos c = ts->carets[ts->cursor];
   const bool blank = ts->words.empty() && !ts->label;  // the caret is on a blank line
-  const Dim left = blank ? c.x : ts->firstLeft;
+  const Dim left = ts->regionX(blank ? c.x : ts->firstLeft);
   const Dim ynext = page->getYforLine(c.line + dir) + yruling/2;
   const bool hasnext = ynext > 0 && ynext < page->height();
   if(remove && !ts->label && (dir < 0 ? ts->emptyAbove : ts->emptyBelow)) {
@@ -941,8 +1119,9 @@ bool ScribbleArea::textEdgeMove(int dir, bool remove)
       ts->tailExtra -= 1;
     textRefresh(true);
     const TextSession::CaretPos c1 = ts->carets[ts->cursor];
+    const Dim x1 = ts->regionX(c1.x);
     textEnd(true);
-    return textBegin(Point(c1.x, page->getYforLine(c1.line) + yruling/2), blank ? 0 : dir);
+    return textBegin(Point(x1, page->getYforLine(c1.line) + yruling/2), blank ? 0 : dir);
   }
   if(remove && blank && ts->tail && ts->tail->count() > 0 && !(dir < 0 && ts->drawingAbove)) {
     // the blank line of the caret
@@ -959,6 +1138,37 @@ bool ScribbleArea::textEdgeMove(int dir, bool remove)
   return textBegin(Point(left, ynext), -dir);
 }
 
+// Put what was typed in the page, as textEnd() does, and go on typing at the same place: before the
+//  document is saved
+void ScribbleArea::textCheckpoint()
+{
+  TextSession* ts = textSession;
+  if(!ts || !ts->changed())
+    return;
+  const Dim yruling = ts->page->yruling(true);
+  const TextSession::CaretPos c = ts->carets[ts->cursor];
+  const Point p(ts->regionX(c.x), ts->page->getYforLine(c.line) + yruling/2);
+  const std::string text = ts->text;
+  const int cursor = ts->cursor;
+  textEnd(true);
+  if(!textBegin(p)) {
+    if(app)
+      app->textInputEnd();
+    return;
+  }
+  // The text read again from the page has lost what is not in the page: spaces typed at the end of a
+  //  line.  If that is the only difference, the text and the caret are as before
+  auto nospaces = [](std::string s){ s.erase(std::remove(s.begin(), s.end(), ' '), s.end()); return s; };
+  ts = textSession;
+  if(nospaces(ts->text) == nospaces(text)) {
+    textUpdate(text.c_str(), cursor);
+    ts->initialText = ts->text;
+    ts->initialCursor = ts->cursor;
+    if(app)
+      app->textInputBegin(this);
+  }
+}
+
 // end the session, making its changes in the page as one undo step
 void ScribbleArea::textEnd(bool keepinput)
 {
@@ -969,6 +1179,10 @@ void ScribbleArea::textEnd(bool keepinput)
   Page* page = ts->page;
   if(page->yruling() == 0)
     page->yRuleOffset = ts->yRuleOffset;
+  if(ts->box && Element::HIDDEN_BOX == ts->box) {
+    Element::HIDDEN_BOX = NULL;
+    ts->box->node->setDirty(SvgNode::PIXELS_DIRTY);
+  }
   scribbleDoc->updateCurrStroke(ts->extent());
   if(ts->caretRect.isValid())
     scribbleDoc->updateCurrStroke(Rect(ts->caretRect).pad(2));
@@ -1000,6 +1214,17 @@ void ScribbleArea::textEnd(bool keepinput)
       ts->tail->commitTransform();
       bbox.rectUnion(ts->tail->getBBox());
     }
+    // the box that grew: a new outline in place of the old one, and what it pushed
+    if(ts->box && ts->grow > 0) {
+      Element* grown = Element::createBox(ts->grownBox(), ts->box);
+      page->addStroke(grown, ts->box);
+      page->removeStroke(ts->box);
+      bbox.rectUnion(grown->bbox());
+      if(ts->under->count() > 0) {
+        ts->under->commitTransform();
+        bbox.rectUnion(ts->under->getBBox());
+      }
+    }
     if(bbox.isValid() && page == currPage)
       growPage(bbox, 0, -1, true);
     scribbleDoc->endAction();
@@ -1011,6 +1236,7 @@ void ScribbleArea::textEnd(bool keepinput)
         w->preview->deleteNode();
     }
   }
+  delete ts->under;
   delete ts->tail;
   delete ts->flow;
   delete ts->old;
@@ -1054,6 +1280,12 @@ void ScribbleArea::textDrawCaret(Painter* painter)
   for(auto& w : ts->words) {
     if(w->preview)
       SvgPainter(painter).drawNode(w->preview->node);
+  }
+  // the outline of a box that has grown, in place of the one in the page
+  if(ts->box && ts->grow > 0 && Element::SHOW_BOXES) {
+    Element* grown = Element::createBox(ts->grownBox(), ts->box);
+    SvgPainter(painter).drawNode(grown->node);
+    grown->deleteNode();
   }
   if(!ts->label) {
     if(!ts->pilcrow)

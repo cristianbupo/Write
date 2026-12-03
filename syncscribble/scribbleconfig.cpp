@@ -222,6 +222,8 @@ void ScribbleConfig::init()
   cfgF["minWordSep"] = 0.3f;  // = 12/40
   // font size of typed text, as fraction of Y ruling
   cfgF["textSize"] = 0.6f;
+  // are the outlines of text boxes drawn?
+  cfg["showTextBoxes"] = 1;
   // border size for pan from edge
   cfgF["panBorder"] = 10;
   // palm rejection threshold (platform reported major axis of touch in Dim units); 140 works well for recent iPad
