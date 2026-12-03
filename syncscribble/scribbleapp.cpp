@@ -680,6 +680,11 @@ bool ScribbleApp::sdlEventHandler(SDL_Event* event)
     else if(event->window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
       isWindowActive = false;
       storeClipboard();
+      // a key that is released while another window has the keyboard is not seen here, and a modifier or
+      //  key that stays held makes another tool of every stroke (Ctrl selects, Shift erases, Alt inserts
+      //  space, a volume key is the pen button) until the app is restarted
+      ScribbleInput::pressedKey = 0;
+      SDL_SetModState(KMOD_NONE);
 #if !PLATFORM_IOS
       gui->removeTimer(win);  // external modification check timer
 #endif
@@ -1207,6 +1212,9 @@ void ScribbleApp::pasteClipboard()
 {
   // plain text is pasted as typed text at the caret, unless something was copied here since (a copy
   //  made in Write goes to the system clipboard only when needed there)
+  // text copied while typing, with handwritten words in it: with copies of those words
+  if(win->textBarPasteInk())
+    return;
   char* cliptext = SDL_GetClipboardText();
   bool plaintext = !newClipboard && isPlainText(cliptext);
   SDL_free(cliptext);
@@ -1219,6 +1227,9 @@ void ScribbleApp::pasteClipboard()
   }
   if(clipboardSerial != systemClipboardSerial())  // false on Linux since clipboardSerial is always -1
     loadClipboard();
+  // strokes pasted while typing go in the text
+  if(win->textBarPasteStrokes(clipboard.get()))
+    return;
   doCommand(ID_PASTE);
 }
 
@@ -1408,8 +1419,16 @@ void ScribbleApp::setMode(int mode)
       doc->doRefresh();
     }
   }
+  // the handles of the boxes are shown while the box tool is selected
+  const bool boxtool = (scribbleMode->getMode() == MODE_BOX) != (mode == MODE_BOX);
   scribbleMode->setMode(mode);
   win->updateMode();
+  if(boxtool) {
+    for(ScribbleDoc* doc : scribbleDocs) {
+      doc->repaintAll();
+      doc->doRefresh();
+    }
+  }
 }
 
 void ScribbleApp::hideBookmarks()
@@ -2266,7 +2285,7 @@ void ScribbleApp::about()
   messageBox(Info, _("About Write"),
       //fstring("Write v%d.%d.%d\nBuild ID: ", major, minor, maint) + PPVALUE_TO_STRING(SCRIBBLE_REV_NUMBER)
       // the fork has its own version; keep in step with versionName in android/app/build.gradle
-      fstring("Write Typed 1.0 beta 4 (a fork of Write %d for typed text)\nBuild ID: ", major) + PPVALUE_TO_STRING(SCRIBBLE_REV_NUMBER)
+      fstring("Write Typed 1.0 beta 5 (a fork of Write %d for typed text)\nBuild ID: ", major) + PPVALUE_TO_STRING(SCRIBBLE_REV_NUMBER)
       + "; " + __DATE__ + (IS_DEBUG ? " DEBUG" : "") +
       "\nCreated by: Stylus Labs\nhttp://www.styluslabs.com"
       "\nsupport@styluslabs.com\n\nWrite is a word processor for handwriting."

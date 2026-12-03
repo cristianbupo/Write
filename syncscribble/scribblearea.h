@@ -87,12 +87,23 @@ public:
   ScribblePen getPenForSelection() const;
   // typed text (scribbletext.cpp): one editing session at a time, on currPage
   bool textActive() const { return textSession != NULL; }
-  bool textBegin(Point pos, int place = 0);
+  bool textBegin(Point pos, int place = 0, Element* refitbox = NULL);
   bool textUpdate(const char* text, int cursor, int selstart = -1, int selend = -1);
   bool textSelection(int* start, int* end) const;
   void textEnd(bool keepinput = false);
   void textCheckpoint();
-  int textMoveLine(int dir);
+  std::vector<int> textInkIds() const;
+  void textInkOrder(const std::vector<int>* ids);
+  void textInkCopy(int start, int end);
+  bool textInkPaste(const char* cliptext, std::string* text);
+  int textStrokesPaste(Clipboard* clipboard);
+  Rect textBoxRect() const;
+  void textRefitUpdate(const Rect& r);
+  void textRefitEnd(bool commit);
+  Element* textBoxForResize(Point pos, bool touch, int* edges);
+  void textResume();
+  int textMoveLine(int dir, bool extend = false);
+  int textLineEdge(int dir) const;
   bool textEdgeMove(int dir, bool remove);
   void doLongPressAction(Point pos) override;
   std::string textInitial() const;
@@ -253,9 +264,17 @@ protected:
   Rect boxDragStart;
   Element* boxDragElem = NULL;
   int boxDragEdges = 0;
+  bool boxDragResume = false;  // the resizing started from the text tool: typing goes on afterwards
   Rect boxDragUpdate(Point pos) const;
   void boxDragEnd();
-  void boxDrawDrag(Painter* painter);
+  void boxDrawHandles(Painter* painter);
+  Dim boxHandleSize() const;
+  int boxHandleHit(const Rect& r, Point pos, bool touch) const;
+  // where the caret was when the box of the typing session started to be resized
+  Element* textResumeWord = NULL;
+  Point textResumeOffset;  // from the left edge of that word
+  Point textResumeCorner;  // from the top left corner of the box, if there is no word
+  Point textResumeBox;  // top left corner of the resized box
 
   // for groupStrokes
   std::vector<Element*> recentStrokes;

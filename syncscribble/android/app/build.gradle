@@ -7,8 +7,8 @@ android {
     defaultConfig {
         applicationId "com.styluslabs.writeqt"
         // Write Typed has its own version name; upstream Write is 3.0.24
-        versionCode 27
-        versionName "1.0-beta4"
+        versionCode 28
+        versionName "1.0-beta5"
         // SDK 18 for GLES 3.0 (linking fails for ES3.1 fns for armv7), SDK 21 for GLES 3.1
         minSdkVersion 21
         targetSdkVersion 29

@@ -103,6 +103,8 @@ private:
   int countTyped(const char* word);
   void test25();
   void test26();
+  void test27();
+  void test28();
   Point typedWordPos(const char* word, int nth = 0);
   void snap(const char* name);
   void synctest01();

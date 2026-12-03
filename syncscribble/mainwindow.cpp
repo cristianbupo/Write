@@ -1008,11 +1008,22 @@ void MainWindow::createTextBar()
       textArea->textEnd();
       return true;
     }
-    if(key == SDLK_UP || key == SDLK_DOWN) {
+    // up and down move between the lines of the page, home and end go to the ends of the line (with
+    //  Ctrl, of the text), and with Shift all of them select, as left and right do
+    const bool home = key == SDLK_HOME && !ctrl, end = key == SDLK_END && !ctrl;
+    if(key == SDLK_UP || key == SDLK_DOWN || home || end) {
+      const bool shift = event->key.keysym.mod & KMOD_SHIFT;
+      const int cur = textBarEdit->getCursorPos();
+      int s0 = cur, s1 = cur;
+      textBarSelection(&s0, &s1);
       // -1: the caret left the lines of the session, and a new one was started
-      int cursor = textArea->textMoveLine(key == SDLK_UP ? -1 : 1);
+      int cursor = home || end ? textArea->textLineEdge(home ? -1 : 1)
+          : textArea->textMoveLine(key == SDLK_UP ? -1 : 1, shift);
       if(cursor >= 0) {
-        textBarEdit->setCursorPos(cursor);
+        if(shift)
+          textBarSelect(cur == s0 ? s1 : s0, cursor);  // from the end of the selection that stays
+        else
+          textBarEdit->setCursorPos(cursor);
         textBarSync();
       }
       return true;
@@ -1029,6 +1040,9 @@ void MainWindow::createTextBar()
     int cursorbefore = active ? textBarEdit->getCursorPos() : 0;
     int s0 = 0, s1 = 0;
     bool hadsel = active && textBarSelection(&s0, &s1);
+    // the handwritten words of a text that is copied or cut are kept with it
+    if(hadsel && ctrl && (key == SDLK_c || key == SDLK_x))
+      textArea->textInkCopy(s0, s1);
     bool res = false;
     for(auto it = textBarHandlers.rbegin(); it != textBarHandlers.rend() && !res; ++it)
       res = (*it)(gui, event);
@@ -1061,7 +1075,14 @@ void MainWindow::createTextBar()
       textBarMenuPaste = btn;
     }
     else if(title == "Cut" || title == "Copy")
-      btn->onClicked = [this, fn](){ fn(); textBarFixClipboard(); textBarSync(); };
+      btn->onClicked = [this, fn](){
+        int a = 0, b = 0;
+        if(textArea && textArea->textActive() && textBarSelection(&a, &b))
+          textArea->textInkCopy(a, b);
+        fn();
+        textBarFixClipboard();
+        textBarSync();
+      };
     else if(title == "Select All")
       btn->onClicked = [this, fn](){ fn(); textBarSync(); };
   }
@@ -1175,7 +1196,7 @@ void MainWindow::textBarSync()
     else if(n1 == n0 - 1 && textBarSel0 < 0)
       kind = TEXTBAR_EDIT_DELETING;
     if(kind == TEXTBAR_EDIT_OTHER || kind != textBarEditKind || textBarCursor != textBarEditCursor || newword) {
-      textBarUndoList.push_back({textBarText, textBarCursor});
+      textBarUndoList.push_back({textBarText, textBarCursor, textArea->textInkIds()});
       if(textBarUndoList.size() > 1000)
         textBarUndoList.erase(textBarUndoList.begin());
     }
@@ -1213,13 +1234,15 @@ bool MainWindow::textBarUndoRedo(bool redo)
     return redo && !textBarUndoList.empty();
   TextBarState st = from.back();
   from.pop_back();
-  to.push_back({textBarEdit->text(), textBarEdit->getCursorPos()});
+  to.push_back({textBarEdit->text(), textBarEdit->getCursorPos(), textArea->textInkIds()});
   textBarRestoring = true;
   textBarBusy = true;
   textBarEdit->setText(st.text.c_str());
   textBarEdit->setCursorPos(st.cursor);
   textBarBusy = false;
+  textArea->textInkOrder(&st.inks);  // the handwritten words that the marks of this text stand for
   textBarSync();
+  textArea->textInkOrder(NULL);
   textBarRestoring = false;
   textBarEditKind = TEXTBAR_EDIT_NONE;
   textBarUndoChanged();
@@ -1258,6 +1281,25 @@ void MainWindow::textBarImeText(const char* text, int selstart, int selend)
   textBarBusy = false;
 }
 
+// select the text of the edit between two places, with the cursor at the second
+void MainWindow::textBarSelect(int anchor, int cursor)
+{
+  textBarBusy = true;
+  textBarEdit->setCursorPos(anchor);
+  SDL_Event event;
+  SDL_zero(event);
+  event.type = SDL_KEYDOWN;
+  event.key.state = SDL_PRESSED;
+  event.key.keysym.sym = cursor > anchor ? SDLK_RIGHT : SDLK_LEFT;
+  event.key.keysym.mod = KMOD_SHIFT;
+  for(int ii = std::abs(cursor - anchor); ii > 0; --ii) {
+    bool res = false;
+    for(auto it = textBarHandlers.rbegin(); it != textBarHandlers.rend() && !res; ++it)
+      res = (*it)(ScribbleApp::gui, &event);
+  }
+  textBarBusy = false;
+}
+
 // put text in the edit in place of its selection, or at its cursor
 void MainWindow::textBarInsert(const std::string& ins)
 {
@@ -1280,11 +1322,40 @@ void MainWindow::textBarInsert(const std::string& ins)
 // paste the text of the clipboard at the caret
 void MainWindow::textBarPaste()
 {
+  if(textBarPasteInk())
+    return;
   char* clip = SDL_GetClipboardText();
   std::string s = clipToBar(clip ? clip : "");
   SDL_free(clip);
   if(!s.empty())
     textBarInsert(s);
+}
+
+// Paste of a text that was copied here with handwritten words in it: the words are pasted with it.
+//  false if the clipboard does not hold that text (any more)
+bool MainWindow::textBarPasteInk()
+{
+  if(!textArea || !textArea->textActive() || app->newClipboard)
+    return false;
+  char* clip = SDL_GetClipboardText();
+  std::string text;
+  bool res = textArea->textInkPaste(clip, &text);
+  SDL_free(clip);
+  if(res)
+    textBarInsert(textToBar(text));
+  return res;
+}
+
+// Paste of strokes copied from a page: a word of the text at the caret, or a figure under its paragraph
+//  (which ends typing).  false if they are pasted as they would be with any other tool
+bool MainWindow::textBarPasteStrokes(Clipboard* clipboard)
+{
+  if(!textArea || !textArea->textActive() || !clipboard)
+    return false;
+  int res = textArea->textStrokesPaste(clipboard);
+  if(res == 1)
+    textBarInsert(TEXT_BAR_INK);
+  return res != 0;
 }
 
 // text copied from the edit: with line breaks for its paragraph signs, and without handwritten words

@@ -711,6 +711,35 @@ public class SDLActivity extends Activity implements View.OnSystemUiVisibilityCh
     public static native void onNativeResize(int surfaceWidth, int surfaceHeight, int deviceWidth, int deviceHeight, int format, float rate);
     public static native void onNativeKeyDown(int keycode);
     public static native void onNativeKeyUp(int keycode);
+
+    // A modifier key whose release is not seen here (it went to another window, to the keyboard app or to
+    //  the system) stays pressed for SDL, and Write takes a held Ctrl, Shift or Alt as a tool: every stroke
+    //  would select, erase or insert space until the app is restarted.  Each key and pointer event says
+    //  which modifiers are really down, so a release that was missed is sent then
+    private static final int[] MOD_KEYS = { KeyEvent.KEYCODE_CTRL_LEFT, KeyEvent.KEYCODE_CTRL_RIGHT,
+            KeyEvent.KEYCODE_SHIFT_LEFT, KeyEvent.KEYCODE_SHIFT_RIGHT, KeyEvent.KEYCODE_ALT_LEFT,
+            KeyEvent.KEYCODE_ALT_RIGHT, KeyEvent.KEYCODE_META_LEFT, KeyEvent.KEYCODE_META_RIGHT };
+    private static final int[] MOD_META = { KeyEvent.META_CTRL_ON, KeyEvent.META_CTRL_ON,
+            KeyEvent.META_SHIFT_ON, KeyEvent.META_SHIFT_ON, KeyEvent.META_ALT_ON, KeyEvent.META_ALT_ON,
+            KeyEvent.META_META_ON, KeyEvent.META_META_ON };
+    private static final boolean[] mModDown = new boolean[MOD_KEYS.length];
+
+    public static void modifierKey(int keyCode, boolean down) {
+        for (int i = 0; i < MOD_KEYS.length; i++) {
+            if (MOD_KEYS[i] == keyCode) {
+                mModDown[i] = down;
+            }
+        }
+    }
+
+    public static void syncModifiers(int metaState) {
+        for (int i = 0; i < MOD_KEYS.length; i++) {
+            if (mModDown[i] && (metaState & MOD_META[i]) == 0) {
+                mModDown[i] = false;
+                onNativeKeyUp(MOD_KEYS[i]);
+            }
+        }
+    }
     public static native void onNativeKeyboardFocusLost();
     public static native void onNativeMouse(int button, int action, float x, float y, boolean relative);
     public static native void onNativeTouch(int touchDevId, int pointerFingerId,
@@ -1714,6 +1743,8 @@ class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         //}
 
         if ((event.getSource() & InputDevice.SOURCE_KEYBOARD) != 0) {
+            SDLActivity.modifierKey(keyCode, event.getAction() == KeyEvent.ACTION_DOWN);
+            SDLActivity.syncModifiers(event.getMetaState());
             if (event.getAction() == KeyEvent.ACTION_DOWN) {
                 //Log.v("SDL", "key down: " + keyCode);
                 if (SDLActivity.isTextInputEvent(event)) {
@@ -1750,6 +1781,7 @@ class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
     //  the pointer position first, so that the wheel goes to what is under it
     @Override
     public boolean onGenericMotionEvent(MotionEvent event) {
+        SDLActivity.syncModifiers(event.getMetaState());
         if ((event.getSource() & InputDevice.SOURCE_CLASS_POINTER) != 0
                 && event.getActionMasked() == MotionEvent.ACTION_SCROLL) {
             SDLActivity.onNativeMouse(0, MotionEvent.ACTION_HOVER_MOVE, event.getX(0), event.getY(0), false);
@@ -1771,6 +1803,8 @@ class SDLSurface extends SurfaceView implements SurfaceHolder.Callback,
         int mouseButton;
         int i = -1;
         float x,y,p;
+
+        SDLActivity.syncModifiers(event.getMetaState());
 
         // !!! FIXME: dump this SDK check after 2.0.4 ships and require API14.
         // 12290 = Samsung DeX mode desktop mouse
@@ -1985,6 +2019,8 @@ class DummyEdit extends View implements View.OnKeyListener {
         /*
          * This handles the hardware keyboard input
          */
+        SDLActivity.modifierKey(keyCode, event.getAction() == KeyEvent.ACTION_DOWN);
+        SDLActivity.syncModifiers(event.getMetaState());
         if (event.getAction() == KeyEvent.ACTION_DOWN) {
             if (SDLActivity.isTextInputEvent(event)) {
                 ic.commitText(String.valueOf((char) event.getUnicodeChar()), 1);

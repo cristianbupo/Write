@@ -222,7 +222,9 @@ void ScribbleTest::runAll(bool runsynctest)
     &ScribbleTest::test23,
     &ScribbleTest::test24,
     &ScribbleTest::test25,
-    &ScribbleTest::test26
+    &ScribbleTest::test26,
+    &ScribbleTest::test27,
+    &ScribbleTest::test28
   };
   unsigned int totaltests = sizeof(tests)/sizeof(tests[0]);
   unsigned int synconlytest = 16;  // synctest01 is for sync only
@@ -1625,7 +1627,7 @@ void ScribbleTest::test18()
   typeText("X");
   snap("test18_a_keys");
   // Enter: the rest of the text goes to a new line, in the same text
-  typeKey(SDLK_HOME);
+  typeKey(SDLK_HOME, KMOD_CTRL);  // the start of the text; without Ctrl, of the line
   for(int ii = 0; ii < 16; ++ii)
     typeKey(SDLK_RIGHT);
   typeKey(SDLK_RETURN);
@@ -2386,11 +2388,12 @@ void ScribbleTest::test25()
   scribbleMode->setMode(MODE_BOX);
   drag(Point(boxB3.right + 3, boxB3.top + 3), Point(boxB3.right - 30, boxB3.top + 3));
   bx = boxRects();
-  boxB3.right -= 30;
-  expect(bx.size() == 2 && same(bx[1], boxB3), "test 25: dragging a corner sideways moves the right edge only");
+  expect(bx.size() == 2 && std::abs(bx[1].right - (boxB3.right - 30)) < 0.01 && std::abs(bx[1].left - boxB3.left) < 0.01
+      && std::abs(bx[1].top - boxB3.top) < 0.01 && bx[1].bottom > boxB3.bottom - 0.01 && onLines(bx[1])
+      && wordsIn(bx[1], &inside) == 7 && inside,
+      "test 25: dragging a corner sideways moves the right edge only, and the text is laid out again");
   undo();
-  boxB3.right += 30;
-  expect(same(boxRects()[1], boxB3), "test 25: undo of a resize");
+  expect(same(boxRects()[1], boxB3) && wordsIn(boxB3, &inside) == 7 && inside, "test 25: undo of a resize");
   scribbleMode->setMode(MODE_TEXT);
   // the stroke that was under the box is in it now: on its last line, under the line of the tap
   const Rect underB1 = underB->bbox();
@@ -2481,6 +2484,458 @@ void ScribbleTest::test25()
   scribbleMode->setMode(MODE_STROKE);
 }
 
+// boxes: the handles, the text laid out again when a box is resized, and a box that gets wider for a word
+//  that cannot wrap
+void ScribbleTest::test27()
+{
+  scribbleArea->gotoPos(0, Point(0,0));
+  PageProperties props(560, 800, 0, 40, 100);
+  scribbleDoc->setPageProperties(&props, false, true, false);
+  Page* page = scribbleArea->currPage;
+  const Dim yr = 40;
+  auto drag = [this](Point a, Point b){
+    Point p = toScreen(a), q = toScreen(b);
+    ie(p.x, p.y, 0, pen, press);
+    ie((p.x + q.x)/2, (p.y + q.y)/2, 0, pen);
+    ie(q.x, q.y, 0, pen);
+    ie(0, 0, 0, pen, release);
+  };
+  auto boxDrag = [&](Point a, Point b){
+    scribbleMode->setMode(MODE_STROKE);
+    scribbleMode->setMode(MODE_BOX);
+    drag(a, b);
+  };
+  auto ink = [this](Point c){
+    scribbleMode->setMode(MODE_STROKE);
+    Point p = toScreen(c);
+    ie(p.x - 10, p.y + 8, 0, pen, press);
+    ie(p.x, p.y - 8, 0, pen);
+    ie(p.x + 10, p.y + 6, 0, pen);
+    ie(0, 0, 0, pen, release);
+    for(Element* s : scribbleArea->currPage->children())
+      if(s->isPathElement() && !s->isBox() && s->bbox().contains(c)) return s;
+    return (Element*)NULL;
+  };
+  auto boxRects = [page](){
+    std::vector<Rect> res;
+    for(Element* s : page->children())
+      if(s->isBox()) res.push_back(s->boxRect());
+    std::sort(res.begin(), res.end(), [](const Rect& a, const Rect& b){ return a.left < b.left; });
+    return res;
+  };
+  auto same = [](const Rect& a, const Rect& b){ return approxEq(a, b, 0.01); };
+  auto baseOffsets = [page](Dim* lo, Dim* hi){
+    int n = 0;
+    *lo = MAX_DIM;
+    *hi = -MAX_DIM;
+    for(Element* s : page->children()) {
+      if(!s->isTextWord()) continue;
+      SvgText* t = static_cast<SvgText*>(s->node);
+      Dim off = t->getTransform().mult(Point(t->m_x[0], t->m_y[0])).y - page->getYforLine(page->getLine(s));
+      *lo = std::min(*lo, off);
+      *hi = std::max(*hi, off);
+      ++n;
+    }
+    return n;
+  };
+  auto wordsIn = [page](const Rect& r, bool* inside){
+    int n = 0;
+    *inside = true;
+    for(Element* s : page->children()) {
+      if(!s->isTextWord() || !r.contains(s->com())) continue;
+      ++n;
+      if(s->bbox().left < r.left || s->bbox().right > r.right) *inside = false;
+    }
+    return n;
+  };
+  auto lineOf = [&](const char* word){ return page->getLine(typedWordPos(word).y); };
+  auto leftOf = [&](const char* word){
+    for(Element* s : page->children())
+      if(s->isTextWord() && static_cast<SvgText*>(s->node)->text() == word) return s->bbox().left;
+    return Dim(-1);
+  };
+  auto typeAtEnd = [this](const char* text){
+    scribbleArea->textUpdate(scribbleArea->textCurrent().c_str(), 100000);
+    insertText(text);
+  };
+  Dim lo = 0, hi = 0;
+  bool inside = false;
+  const int L = ScribbleArea::BOX_LEFT, T = ScribbleArea::BOX_TOP, R = ScribbleArea::BOX_RIGHT, B = ScribbleArea::BOX_BOTTOM;
+
+  // two boxes side by side, a text of two paragraphs in the first, a stroke under it
+  boxDrag(Point(120, 130), Point(330, 230));
+  boxDrag(Point(350, 130), Point(540, 230));
+  const Rect boxA = Rect::ltrb(120, 120, 330, 240), boxB = Rect::ltrb(350, 120, 540, 240);
+  std::vector<Rect> bx = boxRects();
+  expect(bx.size() == 2 && same(bx[0], boxA) && same(bx[1], boxB), "test 27: two boxes");
+  Element* under = ink(Point(200, 300));
+  const Rect under0 = under ? under->bbox() : Rect();
+  scribbleMode->setMode(MODE_TEXT);
+  tap(Point(140, 140));
+  insertText("one two three four five six\nit");
+  // the handles of the box that is typed in
+  expect(same(scribbleArea->textBoxRect(), boxA), "test 27: the box of the session");
+  expect(scribbleArea->boxHandleHit(boxA, Point(120, 120), false) == (L | T)
+      && scribbleArea->boxHandleHit(boxA, Point(333, 243), false) == (R | B)
+      && scribbleArea->boxHandleHit(boxA, Point(118, 236), false) == (L | B)
+      && scribbleArea->boxHandleHit(boxA, Point(225, 122), false) == T
+      && scribbleArea->boxHandleHit(boxA, Point(225, 238), false) == B
+      && scribbleArea->boxHandleHit(boxA, Point(121, 180), false) == L
+      && scribbleArea->boxHandleHit(boxA, Point(330, 184), false) == R
+      && scribbleArea->boxHandleHit(boxA, Point(225, 180), false) == 0
+      && scribbleArea->boxHandleHit(boxA, Point(170, 120), false) == 0
+      && scribbleArea->boxHandleHit(boxA, Point(330, 150), false) == 0, "test 27: corners take two edges, bars one");
+  snap("test27_a_handles_typing");
+  scribbleArea->textEnd();
+  expect(lineOf("one") == 3 && lineOf("four") == 4 && lineOf("it") == 5 && wordsIn(boxA, &inside) == 7 && inside
+      && same(boxRects()[0], boxA), "test 27: the text as typed");
+  const Dim one0 = leftOf("one");
+
+  // narrower, by the bar of the right side: the text is laid out again, the box grows by whole lines and
+  //  pushes what is under it; what is beside it stays
+  const int nchanges = dirtyCount();
+  boxDrag(Point(330, 180), Point(200, 180));
+  bx = boxRects();
+  const Rect boxA1 = Rect::ltrb(120, 120, 200, 120 + 7*yr);
+  expect(bx.size() == 2 && same(bx[0], boxA1) && same(bx[1], boxB), "test 27: a narrower box grows to hold its text");
+  expect(wordsIn(boxA1, &inside) == 7 && inside && lineOf("one") == 3 && lineOf("two") == 4 && lineOf("six") == 8
+      && lineOf("it") == 9 && baseOffsets(&lo, &hi) == 7 && hi - lo < 1E-6 && std::abs(lo - 0.8*yr) < 1E-6,
+      "test 27: the text of a narrower box is laid out again, on the ruled lines");
+  expect(under && same(under->bbox(), Rect(under0).translate(0, 4*yr)), "test 27: a box that grows when resized pushes what is under it");
+  snap("test27_b_narrow");
+  scribbleMode->setMode(MODE_BOX);
+  snap("test27_c_handles_boxtool");
+  scribbleMode->setMode(MODE_STROKE);
+  undo();
+  bx = boxRects();
+  expect(bx.size() == 2 && same(bx[0], boxA) && lineOf("four") == 4 && lineOf("it") == 5 && same(under->bbox(), under0)
+      && std::abs(leftOf("one") - one0) < 0.01, "test 27: one undo takes back the resize, the text and the push");
+  redo();
+  expect(same(boxRects()[0], boxA1) && lineOf("it") == 9, "test 27: redo of a resize");
+
+  // wider again: the lines are pulled back, the ends of paragraphs are kept; the box keeps its height
+  boxDrag(Point(200, 260), Point(330, 262));
+  bx = boxRects();
+  const Rect boxA2 = Rect::ltrb(120, 120, 330, 120 + 7*yr);
+  expect(same(bx[0], boxA2) && lineOf("three") == 3 && lineOf("four") == 4 && lineOf("six") == 4 && lineOf("it") == 5
+      && std::abs(leftOf("it") - one0) < 0.01 && same(under->bbox(), Rect(under0).translate(0, 4*yr)),
+      "test 27: a wider box pulls its lines back and keeps its paragraphs");
+  // a drag that is cancelled, and a press without a move, change nothing
+  const int nbefore = dirtyCount();
+  scribbleMode->setMode(MODE_BOX);
+  Point p0 = toScreen(Point(330, 260)), p1 = toScreen(Point(220, 260));
+  ie(p0.x, p0.y, 0, pen, press);
+  ie(p1.x, p1.y, 0, pen);
+  expect(scribbleArea->textActive() && std::abs(scribbleArea->textBoxRect().right - 220) < 0.01,
+      "test 27: the box follows the drag");
+  scribbleArea->scribbleInput->cancelAction();
+  expect(!scribbleArea->textActive() && same(boxRects()[0], boxA2) && lineOf("four") == 4 && dirtyCount() == nbefore,
+      "test 27: a cancelled resize changes nothing");
+  scribbleMode->setMode(MODE_STROKE);
+  scribbleMode->setMode(MODE_BOX);
+  ie(p0.x, p0.y, 0, pen, press);
+  ie(0, 0, 0, pen, release);
+  expect(same(boxRects()[0], boxA2) && dirtyCount() == nbefore, "test 27: a press on a handle without a move changes nothing");
+
+  // the left edge: the text moves with it; the top edge, one line down: the text is one line lower
+  boxDrag(Point(120, 260), Point(90, 260));
+  const Rect boxA3 = Rect::ltrb(90, 120, 330, 120 + 7*yr);
+  expect(same(boxRects()[0], boxA3) && std::abs(leftOf("one") - (one0 - 30)) < 0.01 && std::abs(leftOf("it") - (one0 - 30)) < 0.01
+      && lineOf("one") == 3 && lineOf("it") == 5, "test 27: the text moves with the left edge");
+  boxDrag(Point(210, 120), Point(210, 165));
+  const Rect boxA4 = Rect::ltrb(90, 160, 330, 120 + 7*yr);
+  expect(same(boxRects()[0], boxA4) && lineOf("one") == 4 && lineOf("four") == 4 && lineOf("five") == 5 && lineOf("it") == 6
+      && baseOffsets(&lo, &hi) == 7 && hi - lo < 1E-6, "test 27: the text moves down with the top edge");
+  // the bottom edge dragged above the text: the box stays as high as its text
+  boxDrag(Point(210, boxA4.bottom), Point(210, 170));
+  const Rect boxA5 = Rect::ltrb(90, 160, 330, 160 + 3*yr);
+  expect(same(boxRects()[0], boxA5) && lineOf("it") == 6 && wordsIn(boxA5, &inside) == 7 && inside
+      && same(under->bbox(), Rect(under0).translate(0, 4*yr)), "test 27: a box is not made lower than its text");
+
+  // a word that is wider than the box: the box gets wider to hold it, and narrower again when it is deleted
+  scribbleMode->setMode(MODE_TEXT);
+  tap(typedWordPos("it") + Point(12, 0));
+  expect(flowText() == "one two three four five six\nit", "test 27: the text of the box");
+  typeAtEnd(" extraordinarily-long-unbreakable-word");
+  const Rect wide = scribbleArea->textBoxRect();
+  expect(wide.right > boxA5.right + yr && wide.right < 560 && std::abs(wide.left - 90) < 0.01, "test 27: a word wider than the box makes it wider");
+  snap("test27_d_wider");
+  backspace(38);
+  expect(same(scribbleArea->textBoxRect(), boxA5), "test 27: the box is as before when the long word is deleted");
+  typeAtEnd(" extraordinarily-long-unbreakable-word");
+  scribbleArea->textEnd();
+  bx = boxRects();
+  Rect longword;
+  for(Element* s : page->children())
+    if(s->isTextWord() && static_cast<SvgText*>(s->node)->text() == "extraordinarily-long-unbreakable-word") longword = s->bbox();
+  expect(bx.size() == 2 && same(bx[0], wide) && longword.isValid() && longword.right < wide.right && longword.left > wide.left
+      && lineOf("it") + 1 == page->getLine(longword.center().y) && same(bx[1], boxB),
+      "test 27: the wider box holds the long word; the box beside it is not moved");
+  // made narrower than its longest word, the box stops at the word
+  boxDrag(Point(wide.right, wide.center().y), Point(200, wide.center().y));
+  bx = boxRects();
+  expect(bx[0].right < wide.right + 0.01 && bx[0].right > wide.right - 2 && bx[0].right > longword.right
+      && std::abs(bx[0].left - 90) < 0.01 && wordsIn(bx[0], &inside) == 8 && inside,
+      "test 27: a box is not made narrower than its longest word");
+  undo();
+  undo();
+  expect(same(boxRects()[0], boxA5) && countTyped("extraordinarily-long-unbreakable-word") == 0, "test 27: undo of the wider box");
+  // a word wider than the page: the box stops at the edge of the page
+  scribbleMode->setMode(MODE_TEXT);
+  tap(typedWordPos("it") + Point(12, 0));
+  typeAtEnd(" a-word-that-is-much-wider-than-the-whole-page-and-cannot-wrap-anywhere");
+  expect(std::abs(scribbleArea->textBoxRect().right - 560) < 0.01, "test 27: a box does not get wider than the page");
+  backspace(71);
+  scribbleArea->textEnd();
+  expect(same(boxRects()[0], boxA5), "test 27: the box after the long word was deleted");
+
+  // with the text tool: a drag from a handle of the box that is typed in resizes it, and typing goes on
+  tap(typedWordPos("five") + Point(30, 0));
+  expect(scribbleArea->textActive() && same(scribbleArea->textBoxRect(), boxA5), "test 27: typing in the box");
+  scribbleArea->textUpdate(scribbleArea->textCurrent().c_str(), 23);  // after «five»
+  insertText("!");
+  drag(Point(boxA5.right, boxA5.bottom), Point(boxA5.right - 100, boxA5.bottom + 10));
+  bx = boxRects();
+  expect(scribbleMode->getMode() == MODE_TEXT && scribbleArea->textActive() && bx.size() == 2
+      && std::abs(bx[0].right - (boxA5.right - 100)) < 0.01 && std::abs(bx[0].left - 90) < 0.01,
+      "test 27: a handle dragged with the text tool resizes the box, and typing goes on");
+  expect(flowText() == "one two three four five! six\nit" && scribbleArea->textCursor() == 24,
+      "test 27: the caret is where it was before the resize");
+  insertText("?");
+  snap("test27_e_resized_typing");
+  scribbleArea->textEnd();
+  bx = boxRects();
+  expect(countTyped("five!?") == 1 && wordsIn(bx[0], &inside) == 7 && inside && baseOffsets(&lo, &hi) == 7 && hi - lo < 1E-6,
+      "test 27: typing after a resize");
+  // a press on the edge away from the handles places the caret
+  const int nboxes = dirtyCount();
+  tap(Point(bx[0].left + 40, bx[0].top + 2));
+  expect(scribbleArea->textActive() && same(boxRects()[0], bx[0]), "test 27: a tap on the edge away from the handles places the caret");
+  scribbleArea->textEnd();
+  expect(dirtyCount() == nboxes && dirtyCount() > nchanges, "test 27: that tap changes nothing");
+
+  // a box drawn over text of the page takes the words whose middle is in it, and lays them out for itself:
+  //  a word that sticks out goes to the next line, and the box grows for it; the rest of the line stays
+  scribbleMode->setMode(MODE_TEXT);
+  tap(Point(130, 580));
+  insertText("north south east west");
+  scribbleArea->textEnd();
+  Rect south, east, west;
+  for(Element* s : page->children()) {
+    if(!s->isTextWord()) continue;
+    const std::string word = static_cast<SvgText*>(s->node)->text();
+    if(word == "south") south = s->bbox();
+    if(word == "east") east = s->bbox();
+    if(word == "west") west = s->bbox();
+  }
+  expect(lineOf("north") == 14 && lineOf("west") == 14, "test 27: a line of text on the page");
+  const int ndrawn = dirtyCount();
+  boxDrag(Point(110, 565), Point(south.center().x + 4, 595));
+  bx = boxRects();
+  const Rect boxC = Rect::ltrb(110, 560, south.center().x + 4, 640);
+  expect(bx.size() == 3 && same(bx[1], boxC) && lineOf("north") == 14 && lineOf("south") == 15
+      && wordsIn(boxC, &inside) == 2 && inside && std::abs(leftOf("south") - leftOf("north")) < 0.01,
+      "test 27: a box drawn over text takes its words and lays them out");
+  expect(lineOf("east") == 14 && lineOf("west") == 14 && std::abs(leftOf("east") - east.left) < 0.01
+      && std::abs(leftOf("west") - west.left) < 0.01, "test 27: the words outside the new box stay");
+  snap("test27_f_drawn_over_text");
+  undo();
+  expect(boxRects().size() == 2 && lineOf("south") == 14 && std::abs(leftOf("south") - south.left) < 0.01 && dirtyCount() == ndrawn,
+      "test 27: one undo takes back the box and the layout of its text");
+  redo();
+  expect(boxRects().size() == 3 && lineOf("south") == 15, "test 27: redo of a box drawn over text");
+  scribbleMode->setMode(MODE_STROKE);
+  snap("test27_g_done");
+}
+
+// handwritten words in a text: undo of one that was deleted, copy, cut and paste with the text they are
+//  in, and strokes copied from the page that are pasted while typing
+void ScribbleTest::test28()
+{
+  scribbleArea->gotoPos(0, Point(0,0));
+  PageProperties props(560, 800, 0, 40, 100);
+  scribbleDoc->setPageProperties(&props, false, true, false);
+  Page* page = scribbleArea->currPage;
+  ScribbleApp* app = scribbleDoc->app;
+  app->newClipboard = false;
+  const std::string M = ScribbleArea::TEXT_INK_MARK;
+  auto ink = [this](Point c, Dim h){
+    scribbleMode->setMode(MODE_STROKE);
+    Point p = toScreen(c);
+    ie(p.x - 10, p.y + h/2, 0, pen, press);
+    ie(p.x, p.y - h/2, 0, pen);
+    ie(p.x + 10, p.y + h/2 - 2, 0, pen);
+    ie(0, 0, 0, pen, release);
+  };
+  auto strokes = [page](){
+    std::vector<Rect> res;
+    for(Element* s : page->children())
+      if(s->isPathElement() && !s->isBox()) res.push_back(s->bbox());
+    std::sort(res.begin(), res.end(), [](const Rect& a, const Rect& b){ return a.top != b.top ? a.top < b.top : a.left < b.left; });
+    return res;
+  };
+  auto same = [](const Rect& a, const Rect& b){ return approxEq(a, b, 0.02); };
+  auto wordBox = [page](const char* word, int nth){
+    for(Element* s : page->children())
+      if(s->isTextWord() && static_cast<SvgText*>(s->node)->text() == word && nth-- == 0) return s->bbox();
+    return Rect();
+  };
+  auto clipText = [](){
+    char* c = SDL_GetClipboardText();
+    std::string res(c ? c : "");
+    SDL_free(c);
+    return res;
+  };
+  auto select = [this](const Rect& r){
+    scribbleMode->setMode(MODE_SELECTRECT);
+    Point a = toScreen(Point(r.left - 6, r.top - 6)), b = toScreen(Point(r.right + 6, r.bottom + 6));
+    ie(a.x, a.y, 0, pen, press);
+    ie((a.x + b.x)/2, (a.y + b.y)/2, 0, pen);
+    ie(b.x, b.y, 0, pen);
+    ie(0, 0, 0, pen, release);
+  };
+  auto lineOf = [&](const char* word){ return page->getLine(typedWordPos(word).y); };
+  // the caret before or after the nth handwritten word of the text, with the keys
+  auto toMark = [&](int nth, bool after){
+    const std::string text = scribbleArea->textCurrent();
+    size_t pos = 0;
+    for(int n = 0; n <= nth && pos != std::string::npos; ++n)
+      pos = text.find(M, n > 0 ? pos + 1 : 0);
+    int nchars = after ? 1 : 0;
+    for(size_t ii = 0; ii < pos && ii < text.size(); ++ii)
+      if((text[ii] & 0xC0) != 0x80) ++nchars;
+    typeKey(SDLK_HOME, KMOD_CTRL);
+    for(int ii = 0; ii < nchars; ++ii)
+      typeKey(SDLK_RIGHT);
+  };
+  auto letters = [&](){
+    std::string res = scribbleArea->textCurrent();
+    for(size_t pos; (pos = res.find(M)) != std::string::npos;)
+      res.erase(pos, M.size());
+    return res;
+  };
+
+  // a line with a typed word, a handwritten word and a typed word
+  scribbleMode->setMode(MODE_TEXT);
+  tap(Point(130, 140));
+  typeChars("alpha");
+  typeKey(SDLK_ESCAPE);
+  const Rect alpha = wordBox("alpha", 0);
+  ink(Point(alpha.right + 32, 142), 16);
+  std::vector<Rect> st = strokes();
+  const Rect hand = st.size() == 1 ? st[0] : Rect();
+  scribbleMode->setMode(MODE_TEXT);
+  tap(Point(hand.right + 14, 140));
+  typeChars(" omega");
+  expect(flowText() == "alpha " + M + " omega", "test 28: a handwritten word between two typed words");
+
+  // Backspace over the handwritten word, then undo: it is in the text again, where it was
+  toMark(0, true);
+  typeKey(SDLK_BACKSPACE);
+  expect(scribbleArea->textCurrent().find(M) == std::string::npos, "test 28: Backspace takes the handwritten word out");
+  typeKey(SDLK_z, KMOD_CTRL);
+  expect(flowText() == "alpha " + M + " omega", "test 28: undo puts the handwritten word back");
+  typeKey(SDLK_y, KMOD_CTRL);
+  expect(scribbleArea->textCurrent().find(M) == std::string::npos, "test 28: redo takes it out again");
+  typeKey(SDLK_z, KMOD_CTRL);
+  typeKey(SDLK_ESCAPE);
+  st = strokes();
+  expect(st.size() == 1 && same(st[0], hand) && countTyped("omega") == 1, "test 28: the handwritten word is where it was");
+  const int nline = dirtyCount();
+
+  // copy of the line: other apps get the letters, a paste here the handwritten word too
+  tap(Point(alpha.center().x, 140));
+  typeKey(SDLK_a, KMOD_CTRL);
+  typeKey(SDLK_c, KMOD_CTRL);
+  expect(clipText() == letters() && clipText().find("omega") != std::string::npos && clipText().find(M) == std::string::npos,
+      "test 28: the clipboard holds the typed letters only");
+  typeKey(SDLK_END);
+  typeKey(SDLK_RETURN);
+  typeKey(SDLK_v, KMOD_CTRL);
+  expect(flowText() == "alpha " + M + " omega\nalpha " + M + " omega", "test 28: a text is pasted with its handwritten word");
+  snap("test28_a_pasted");
+  typeKey(SDLK_z, KMOD_CTRL);
+  expect(flowText() == "alpha " + M + " omega\n", "test 28: undo takes back the paste");
+  typeKey(SDLK_y, KMOD_CTRL);
+  expect(flowText() == "alpha " + M + " omega\nalpha " + M + " omega", "test 28: redo pastes the handwritten word again");
+  typeKey(SDLK_ESCAPE);
+  st = strokes();
+  expect(st.size() == 2 && same(st[0], hand) && std::abs(st[1].left - hand.left) < 1 && std::abs(st[1].top - (hand.top + 40)) < 0.02
+      && std::abs(st[1].width() - hand.width()) < 0.02 && countTyped("alpha") == 2
+      && countTyped("omega") == 2, "test 28: the copy of the handwritten word is in the page, a line lower");
+  undo();
+  expect(strokes().size() == 1 && countTyped("alpha") == 1 && dirtyCount() == nline, "test 28: one undo takes the pasted line out of the page");
+  redo();
+  expect(strokes().size() == 2 && countTyped("alpha") == 2, "test 28: redo of the pasted line");
+
+  // cut of the handwritten word alone, pasted at the end of its line: it is moved
+  tap(Point(alpha.center().x, 180));
+  toMark(1, false);
+  typeKey(SDLK_RIGHT, KMOD_SHIFT);
+  typeKey(SDLK_x, KMOD_CTRL);
+  expect(scribbleArea->textCurrent().find(M) == scribbleArea->textCurrent().rfind(M) && clipText().empty(),
+      "test 28: the handwritten word is cut");
+  typeKey(SDLK_END);
+  typeKey(SDLK_v, KMOD_CTRL);
+  expect(StringRef(scribbleArea->textCurrent()).endsWith(("omega" + M).c_str()), "test 28: and pasted at the end of the line");
+  typeKey(SDLK_ESCAPE);
+  st = strokes();
+  const Rect omega2 = wordBox("omega", 1);
+  expect(st.size() == 2 && same(st[0], hand) && st[1].left > omega2.right && std::abs(st[1].top - (hand.top + 40)) < 0.02
+      && std::abs(st[1].width() - hand.width()) < 0.02, "test 28: the handwritten word is after the last word of its line");
+  snap("test28_b_moved");
+
+  // strokes copied with the selection tool and pasted while typing are a word of the text
+  ink(Point(420, 500), 20);
+  st = strokes();
+  const Rect src = st.size() == 3 ? st[2] : Rect();
+  select(src);
+  doCommand(ID_COPYSEL);
+  scribbleMode->setMode(MODE_TEXT);
+  tap(Point(130, 260));
+  typeChars("see ");
+  app->pasteClipboard();
+  typeChars(" ok");
+  expect(flowText() == "see " + M + " ok", "test 28: strokes pasted while typing are a word of the text");
+  typeKey(SDLK_ESCAPE);
+  st = strokes();
+  const Rect see = wordBox("see", 0), ok = wordBox("ok", 0);
+  expect(st.size() == 4 && same(st[3], src) && st[2].left > see.right && st[2].right < ok.left
+      && page->getLine(st[2].center().y) == 6 && std::abs(st[2].width() - src.width()) < 0.02
+      && std::abs(st[2].height() - src.height()) < 0.02, "test 28: the pasted strokes are between the words, on their line");
+  snap("test28_c_strokes");
+
+  // a higher figure gets lines of its own under the paragraph, and what is below moves down
+  tap(Point(130, 340));
+  typeChars("below");
+  typeKey(SDLK_ESCAPE);
+  ink(Point(480, 620), 104);
+  st = strokes();
+  const Rect fig = st.size() == 5 ? st[4] : Rect();
+  select(fig);
+  doCommand(ID_COPYSEL);
+  scribbleMode->setMode(MODE_TEXT);
+  tap(Point(130, 300));
+  typeChars("fig");
+  const int nfig = dirtyCount();
+  app->pasteClipboard();
+  st = strokes();
+  expect(!scribbleArea->textActive() && scribbleArea->hasSelection() && st.size() == 6, "test 28: a high figure ends typing and is pasted, selected");
+  Rect pasted;
+  for(const Rect& r : st)
+    if(std::abs(r.height() - fig.height()) < 0.02 && r.left < 300) pasted = r;
+  expect(lineOf("fig") == 7 && lineOf("below") == 11 && pasted.isValid() && page->getLine(pasted.top) == 8
+      && page->getLine(pasted.bottom) == 10 && std::abs(pasted.left - wordBox("fig", 0).left) < 2,
+      "test 28: the figure has three lines under its paragraph, and the text below moved down");
+  snap("test28_d_figure");
+  undo();
+  undo();
+  expect(strokes().size() == 5 && countTyped("fig") == 0 && lineOf("below") == 8 && dirtyCount() <= nfig,
+      "test 28: undo takes back the figure and the text");
+  scribbleMode->setMode(MODE_STROKE);
+  snap("test28_e_done");
+}
+
 // keys while typing: undo and redo of what was typed, shortcuts of the application, saving
 void ScribbleTest::test26()
 {
@@ -2566,6 +3021,51 @@ void ScribbleTest::test26()
   Point beta = typedWordPos("beta"), gamma = typedWordPos("gamma");
   expect(countTyped("alpha") == 1 && countTyped("gamma") == 1 && std::abs(gamma.y - beta.y) < 0.5 && gamma.x > beta.x,
       "test 26: the words typed after a save follow on the same line");
+
+  // Shift with up, down, home and end selects across the lines of the page
+  tap(Point(130, 500));
+  typeChars("first line");
+  typeKey(SDLK_RETURN);
+  typeChars("second line");
+  typeKey(SDLK_RETURN);
+  typeChars("third");
+  expect(at("first line\nsecond line\nthird", 28), "test 26: three lines");
+  int sa = -1, sb = -1;
+  typeKey(SDLK_UP, KMOD_SHIFT);
+  int cur = scribbleArea->textCursor();
+  expect(scribbleArea->textSelection(&sa, &sb) && sa == cur && sb == 28 && cur > 13 && cur < 20,
+      "test 26: Shift+Up selects to the line above");
+  typeKey(SDLK_UP, KMOD_SHIFT);
+  cur = scribbleArea->textCursor();
+  expect(scribbleArea->textSelection(&sa, &sb) && sa == cur && sb == 28 && cur > 2 && cur < 9,
+      "test 26: Shift+Up again selects two lines up");
+  typeKey(SDLK_UP, KMOD_SHIFT);
+  expect(scribbleArea->textSelection(&sa, &sb) && sa == 0 && sb == 28 && scribbleArea->textCursor() == 0
+      && at("first line\nsecond line\nthird", 0), "test 26: Shift+Up on the first line selects to the start of the text");
+  typeKey(SDLK_DOWN, KMOD_SHIFT);
+  expect(scribbleArea->textSelection(&sa, &sb) && sa == 11 && sb == 28 && scribbleArea->textCursor() == 11,
+      "test 26: Shift+Down takes a line out of the selection");
+  typeKey(SDLK_HOME);
+  expect(!scribbleArea->textSelection(&sa, &sb) && scribbleArea->textCursor() == 11, "test 26: Home goes to the start of the line");
+  typeKey(SDLK_DOWN);
+  typeKey(SDLK_UP);
+  typeKey(SDLK_END);
+  expect(!scribbleArea->textSelection(&sa, &sb) && scribbleArea->textCursor() == 22, "test 26: End goes to the end of the line");
+  typeKey(SDLK_HOME, KMOD_SHIFT);
+  expect(scribbleArea->textSelection(&sa, &sb) && sa == 11 && sb == 22 && scribbleArea->textCursor() == 11,
+      "test 26: Shift+Home selects the line");
+  typeKey(SDLK_DOWN, KMOD_SHIFT);
+  expect(scribbleArea->textSelection(&sa, &sb) && sa == 22 && sb == 23, "test 26: Shift+Down across the place where the selection started");
+  typeKey(SDLK_END);
+  typeKey(SDLK_UP, KMOD_SHIFT);
+  typeKey(SDLK_HOME, KMOD_SHIFT);
+  expect(scribbleArea->textSelection(&sa, &sb) && sa == 11 && sb == 28, "test 26: lines selected with Shift+Up and Shift+Home");
+  typeKey(SDLK_BACKSPACE);
+  expect(at("first line\n", 11), "test 26: the selected lines are deleted");
+  typeKey(SDLK_z, KMOD_CTRL);
+  expect(scribbleArea->textCurrent() == "first line\nsecond line\nthird", "test 26: undo brings the lines back");
+  typeKey(SDLK_ESCAPE);
+  expect(countTyped("second") == 1 && countTyped("third") == 1, "test 26: the lines in the page");
   scribbleMode->setMode(MODE_STROKE);
   snap("test26_c_done");
 }

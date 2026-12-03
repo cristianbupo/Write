@@ -12,6 +12,7 @@ class ScribbleDoc;
 class OverlayWidget;
 class AutoAdjContainer;
 class TextEdit;
+class Clipboard;
 
 class MainWindow : public Window
 {
@@ -30,7 +31,10 @@ public:
   void textBarUndoChanged();
   void textBarImeText(const char* text, int selstart, int selend);
   void textBarInsert(const std::string& ins);
+  void textBarSelect(int anchor, int cursor);
   void textBarPaste();
+  bool textBarPasteInk();
+  bool textBarPasteStrokes(Clipboard* clipboard);
   void textBarFixClipboard();
   bool textBarSelection(int* start, int* end) const;
   static int countChars(const std::string& s);
@@ -202,7 +206,7 @@ public:
   int textBarSel0 = -1, textBarSel1 = -1;  // selected characters, -1 for none
   bool textBarBusy = false;  // the edit is being set from the page
   // undo and redo of the typing session: states of the edit
-  struct TextBarState { std::string text; int cursor; };
+  struct TextBarState { std::string text; int cursor; std::vector<int> inks; };
   enum { TEXTBAR_EDIT_NONE, TEXTBAR_EDIT_TYPING, TEXTBAR_EDIT_DELETING, TEXTBAR_EDIT_OTHER };
   std::vector<TextBarState> textBarUndoList, textBarRedoList;
   int textBarEditKind = TEXTBAR_EDIT_NONE;  // of the last change,

@@ -90,6 +90,8 @@ struct ScribbleArea::TextSession
     int line = 0;
     Dim left = 0;
     bool wrapped = false;  // starts a line because it did not fit in the previous one
+    // handwritten and pasted: its strokes (elems) are copies that are not in the page until the end
+    bool fresh = false;
 
     bool original() const { return !elems.empty(); }
   };
@@ -100,7 +102,26 @@ struct ScribbleArea::TextSession
   Element* box = NULL;
   Rect boxRect;  // of the box, when the session started
   int boxTop = 0, boxBottom = 0;  // its first and last line
+  int boxBottom0 = 0;  // its last line when the session started
   Dim regionRight = 0;  // right edge of the box
+  Dim widen = 0;  // by which the box has to get wider to hold a word that cannot wrap
+  // A box that is being resized: the session lays its text out again for the rectangle that is dragged.
+  //  There is no caret and nothing is typed
+  bool refit = false;
+  Rect target;  // the rectangle that is dragged
+  Dim leftShift = 0;  // move of its left edge
+  bool inAction = false;  // the undo step is opened and closed by the caller
+  bool dropped = false;  // nothing is to be changed in the page
+  // Handwritten words and the text.  Those taken out of the text are kept, for undo to put them back;
+  //  those that are pasted wait here for their marks, in order.  Undo and redo say which word each mark
+  //  of the text they set stands for (inkOrder)
+  std::vector<std::unique_ptr<Word>> removedInk;
+  std::vector<std::unique_ptr<Word>> pasteInk;
+  bool hasInkOrder = false;
+  std::vector<int> inkOrder;
+  void restore(Word* w);
+  void unpaste();
+  void dropUnused();
   int tailLast = 0;  // last line of the content below the lines read
   int grow = 0;  // lines by which the box has to grow to hold its content
   Selection* under = NULL;  // what lies under the box in the page: moves down as the box grows
@@ -149,6 +170,7 @@ struct ScribbleArea::TextSession
   void discard(Word* w);
   bool applyText(std::string& t1, int& cursor);
   void layout();
+  Dim layoutLines(Dim rlimit);
   void place();
   bool changed() const;
   Rect extent() const;
@@ -262,12 +284,45 @@ void ScribbleArea::TextSession::discard(Word* w)
 {
   for(Element* s : w->elems) {
     setPendingOffset(s, Point(0, 0));
+    if(w->fresh) continue;
     flow->removeStroke(s);
     old->addStroke(s);
   }
   if(w->preview)
     w->preview->deleteNode();
   w->preview = NULL;
+}
+
+// a handwritten word that was taken out of the text is in it again
+void ScribbleArea::TextSession::restore(Word* w)
+{
+  if(w->fresh)
+    return;
+  for(Element* s : w->elems) {
+    old->removeStroke(s);
+    flow->addStroke(s);
+  }
+}
+
+// pasted words that no mark came for are not waiting any longer
+void ScribbleArea::TextSession::unpaste()
+{
+  for(auto& w : pasteInk)
+    removedInk.push_back(std::move(w));
+  pasteInk.clear();
+}
+
+// the copies of strokes that did not get in the text
+void ScribbleArea::TextSession::dropUnused()
+{
+  for(auto* list : {&removedInk, &pasteInk}) {
+    for(auto& w : *list) {
+      if(!w->fresh) continue;
+      for(Element* s : w->elems)
+        s->deleteNode();
+    }
+    list->clear();
+  }
 }
 
 // Set the text.  It is compared with the current text to find the words that are unchanged, which are
@@ -331,13 +386,38 @@ bool ScribbleArea::TextSession::applyText(std::string& t1, int& cursor)
     }
   }
 
-  // a handwritten word cannot be inserted
+  // A mark that is inserted stands for a handwritten word that is pasted, or for one that was taken out
+  //  of the text and that undo or redo puts back.  A mark with no word to stand for is taken out
+  std::vector<std::unique_ptr<Word>> inserted;
+  size_t nth = 0;  // marks before it in the text
+  for(size_t ii = 0; ii + TEXT_MARK_LEN <= pfx; ++ii)
+    if(isMarkAt(t1, ii)) ++nth;
+  size_t pasted = 0;
   for(size_t ii = pfx; ii + TEXT_MARK_LEN <= t1.size() - sfx;) {
     if(!isMarkAt(t1, ii)) { ++ii; continue; }
+    std::unique_ptr<Word> w;
+    if(hasInkOrder) {
+      const int id = nth < inkOrder.size() ? inkOrder[nth] : -1;
+      for(auto it = removedInk.begin(); it != removedInk.end(); ++it) {
+        if((*it)->id != id) continue;
+        w = std::move(*it);
+        removedInk.erase(it);
+        break;
+      }
+    }
+    else if(pasted < pasteInk.size())
+      w = std::move(pasteInk[pasted++]);
+    if(w) {
+      inserted.push_back(std::move(w));
+      ++nth;
+      ii += TEXT_MARK_LEN;
+      continue;
+    }
     t1.erase(ii, TEXT_MARK_LEN);
     if(cb > ii) cb -= std::min(TEXT_MARK_LEN, cb - ii);
     corrected = true;
   }
+  pasteInk.erase(pasteInk.begin(), pasteInk.begin() + pasted);
   const size_t len1 = t1.size();
   const long delta = long(len1) - long(len0);
 
@@ -357,13 +437,22 @@ bool ScribbleArea::TextSession::applyText(std::string& t1, int& cursor)
   size_t m0 = k0 > 0 ? words[k0-1]->b : 0;
   size_t m1 = k1 < words.size() ? words[k1]->a + delta : len1;
   std::vector<std::unique_ptr<Word>> next;
+  size_t nextins = 0;
   for(size_t kk = 0; kk < k0; ++kk)
     next.push_back(std::move(words[kk]));
   for(size_t ii = m0; ii < m1;) {
     size_t jj = ii;
     while(jj < m1 && wordCharAt(t1, jj)) ++jj;
     if(jj == ii) {
-      ii += isMarkAt(t1, ii) ? TEXT_MARK_LEN : 1;
+      if(!isMarkAt(t1, ii)) { ++ii; continue; }
+      if(nextins < inserted.size()) {
+        std::unique_ptr<Word> w = std::move(inserted[nextins++]);
+        w->a = ii;
+        w->b = ii + TEXT_MARK_LEN;
+        restore(w.get());
+        next.push_back(std::move(w));
+      }
+      ii += TEXT_MARK_LEN;
       continue;
     }
     std::unique_ptr<Word> w = newTyped(t1.substr(ii, jj - ii));
@@ -372,8 +461,11 @@ bool ScribbleArea::TextSession::applyText(std::string& t1, int& cursor)
     next.push_back(std::move(w));
     ii = jj;
   }
-  for(size_t kk = k0; kk < k1; ++kk)
+  for(size_t kk = k0; kk < k1; ++kk) {
     discard(words[kk].get());
+    if(words[kk]->ink)
+      removedInk.push_back(std::move(words[kk]));
+  }
   for(size_t kk = k1; kk < words.size(); ++kk) {
     words[kk]->a += delta;
     words[kk]->b += delta;
@@ -387,15 +479,29 @@ bool ScribbleArea::TextSession::applyText(std::string& t1, int& cursor)
   return corrected;
 }
 
-// place the words of the text on lines, and find the caret positions
+// place the words of the text on lines, and find the caret positions.  A box gets wider for a word that is
+//  wider than it, since such a word cannot wrap: a box holds its text
 void ScribbleArea::TextSession::layout()
 {
-  const Dim rlimit = rightLimit();
+  const Dim rlimit0 = rightLimit();
+  Dim rlimit = rlimit0;
+  for(int pass = 0; pass < 4; ++pass) {
+    Dim need = std::min(layoutLines(rlimit), page->width() - 0.5*minWordGap);
+    if(!box || label || need <= rlimit + 0.01) break;
+    rlimit = need;
+  }
+  widen = rlimit - rlimit0;
+}
+
+// place the words for a right limit; returns the right edge of the widest line of a single word
+Dim ScribbleArea::TextSession::layoutLines(Dim rlimit)
+{
+  Dim need = 0;
   carets.clear();
   breaks.clear();
   size_t pos = 0, ti = 0;
   int line = firstLine + shift;
-  Dim curLeft = firstLeft;  // left edge of the line
+  Dim curLeft = firstLeft + leftShift;  // left edge of the line
   Dim x = 0;  // right edge of the last word placed in the line
   int nsp = 0;  // spaces since
   bool linestart = true;
@@ -407,9 +513,9 @@ void ScribbleArea::TextSession::layout()
     while(q < text.size() && isSepCh(text[q]) && text[q] != '\n') ++q;
     Word* w = ti < words.size() && words[ti]->a == q ? words[ti].get() : NULL;
     if(w && w->first0)
-      curLeft = w->left0;
+      curLeft = w->left0 + leftShift;
     else if(long(p) == anchorPos)
-      curLeft = anchorLeft;
+      curLeft = anchorLeft + leftShift;
     x = curLeft;
     nsp = 0;
     linestart = true;
@@ -448,16 +554,18 @@ void ScribbleArea::TextSession::layout()
       exact = inplace && samegap;
       wx = x + (samegap ? w->gap0 : gapFor(prev->ink, w->ink, nsp));
       // a word that does not fit starts the next line; spaces before it are dropped.  Words that have
-      //  not moved are left alone, even beyond the right edge
-      if(!exact && wx + w->width > rlimit) {
+      //  not moved are left alone, even beyond the right edge, unless the box is being resized
+      if((refit || !exact) && wx + w->width > rlimit) {
         ++line;
         if(w->first0)
-          curLeft = w->left0;
+          curLeft = w->left0 + leftShift;
         wx = curLeft;
         exact = w->first0;
         w->wrapped = true;
       }
     }
+    if((linestart || w->wrapped) && wx + w->width > rlimit)
+      need = std::max(need, wx + w->width);
     w->line = line;
     w->left = wx;
     if(w->ink)
@@ -477,6 +585,7 @@ void ScribbleArea::TextSession::layout()
   carets.push_back({x + nsp*spaceW, line});
   breaks.push_back({x + nsp*spaceW, line});
   endLine = line;
+  return need;
 }
 
 // move the words, and the content below, to where layout() placed them
@@ -503,25 +612,27 @@ void ScribbleArea::TextSession::place()
   if(tail) {
     Dim dy = (endLine - lastLine + tailExtra)*yruling;
     for(Element* s : tail->strokes)
-      setPendingOffset(s, Point(0, dy));
+      setPendingOffset(s, Point(leftShift, dy));
     tail->invalidateBBox();
   }
-  // a box grows with its content, by whole lines, and pushes down what is under it
+  // a box grows with its content, by whole lines, and pushes down what is under it: by the lines its
+  //  content needs beyond its bottom edge, where that was and where it is dragged to
   if(box) {
     int bottom = endLine;
     if(tail && tail->count() > 0)
       bottom = std::max(bottom, tailLast + endLine - lastLine + tailExtra);
     for(auto& w : words)
       bottom = std::max(bottom, w->line);
-    int newgrow = std::max(0, bottom - boxBottom);
-    if(newgrow != grow) {
-      grow = newgrow;
-      // the outline is drawn by the session while it differs from the one in the page
-      Element::HIDDEN_BOX = grow > 0 ? box : NULL;
+    grow = std::max(0, bottom - boxBottom);
+    // the outline is drawn by the session while it differs from the one in the page
+    const bool hide = refit || grow > 0 || widen > 0;
+    if(hide != (Element::HIDDEN_BOX == box)) {
+      Element::HIDDEN_BOX = hide ? box : NULL;
       box->node->setDirty(SvgNode::PIXELS_DIRTY);
     }
+    const int push = std::max(0, bottom - std::max(boxBottom, boxBottom0));
     for(Element* s : under->strokes)
-      setPendingOffset(s, Point(0, grow*yruling));
+      setPendingOffset(s, Point(0, push*yruling));
     under->invalidateBBox();
   }
 }
@@ -529,8 +640,9 @@ void ScribbleArea::TextSession::place()
 // the box of the session as its content needs it
 Rect ScribbleArea::TextSession::grownBox() const
 {
-  Rect r = boxRect;
+  Rect r = refit ? target : boxRect;
   r.bottom += grow*page->yruling(true);
+  r.right += widen;
   return r;
 }
 
@@ -540,10 +652,10 @@ bool ScribbleArea::TextSession::changed() const
   if(old->count() > 0)
     return true;
   for(auto& w : words) {
-    if(!w->original() || w->line != w->line0 || std::abs(w->left - w->left0) > 0.01)
+    if(!w->original() || w->fresh || w->line != w->line0 || std::abs(w->left - w->left0) > 0.01)
       return true;
   }
-  if(grow > 0)
+  if(grow > 0 || widen > 0 || (refit && target != boxRect))
     return true;
   return tail && tail->count() > 0 && endLine - lastLine + tailExtra != 0;
 }
@@ -561,7 +673,7 @@ Rect ScribbleArea::TextSession::extent() const
   }
   Rect r = Rect::ltrb(0, page->getYforLine(top) - yruling, right + yruling, page->getYforLine(bottom + 1) + yruling);
   if(box)
-    r.rectUnion(grownBox().pad(yruling));
+    r.rectUnion(grownBox().pad(yruling)).rectUnion(Rect(boxRect).pad(yruling));
   return r;
 }
 
@@ -615,7 +727,9 @@ Element* ScribbleArea::textWordAt(Point pos, bool* after) const
 // start typing at pos: read the lines around it and place the caret at the nearest position
 // start typing at pos; place: 0 for the position nearest to pos, -1 for the start and 1 for the end of
 //  the line of pos
-bool ScribbleArea::textBegin(Point pos, int place)
+// With refitbox, the session is one that lays the text of that box out again while the box is resized
+//  (see textRefitUpdate): its text is read from its first line down, and there is no caret
+bool ScribbleArea::textBegin(Point pos, int place, Element* refitbox)
 {
   textEnd(true);
   Page* page = currPage;
@@ -633,11 +747,13 @@ bool ScribbleArea::textBegin(Point pos, int place)
   Element* hit = textWordAt(pos, &after);
   // the region of the session: the box at pos, else the page; a word of another region is not its business
   const PageBoxes boxes(page);
-  ts->box = boxes.at(pos);
-  if(hit && boxes.of(hit) != ts->box)
+  ts->box = refitbox ? refitbox : boxes.at(pos);
+  ts->refit = refitbox != NULL;
+  if(hit && (ts->refit || boxes.of(hit) != ts->box))
     hit = NULL;
   if(ts->box) {
     ts->boxRect = boxes.rect(ts->box);
+    ts->target = ts->boxRect;
     ts->regionRight = ts->boxRect.right;
   }
   // on an unruled page, lines are defined for the session: from the top of the box; on the page, by the
@@ -658,6 +774,7 @@ bool ScribbleArea::textBegin(Point pos, int place)
     tapline = std::max(lo, std::min(tapline, hi));
     ts->boxTop = lo;
     ts->boxBottom = hi;
+    ts->boxBottom0 = hi;
   }
   // line of an element for what is above and below: an element in a box goes with the box
   auto regionLine = [&](Element* s){
@@ -701,9 +818,22 @@ bool ScribbleArea::textBegin(Point pos, int place)
     return !t.empty();
   };
 
-  ts->label = drawing.count(tapline) > 0;
+  ts->label = !ts->refit && drawing.count(tapline) > 0;
   int first = tapline, last = tapline;
-  if(!ts->label) {
+  if(ts->refit) {
+    // from the first line of the box with something in it down to its last, or to a line of a drawing;
+    //  blank lines are empty paragraphs.  With no text to lay out, all the content is content below
+    first = lo;
+    last = lo - 1;
+    if(!lines.empty() && !drawing.count(lines.begin()->first)) {
+      first = last = lines.begin()->first;
+      while(last < lines.rbegin()->first && !drawing.count(last + 1)) ++last;
+    }
+    else
+      ts->tailExtra = -1;
+    tapline = first - 1;
+  }
+  else if(!ts->label) {
     while(first > lo && lines.count(first - 1) && !drawing.count(first - 1)) --first;
     while(last < hi && lines.count(last + 1) && !drawing.count(last + 1)) ++last;
     ts->emptyAbove = first > std::max(lo, 0) && !lines.count(first - 1) && !drawing.count(first - 1);
@@ -936,7 +1066,7 @@ bool ScribbleArea::textBegin(Point pos, int place)
   // a tap well beyond the end of a line: spaces up to there, so that typing starts at the tap
   const TextSession::CaretPos c = ts->carets[best];
   bool lineend = size_t(best) + 1 == ts->carets.size() || ts->carets[best+1].line != c.line;
-  if(!ts->label && place == 0 && ts->anchorPos < 0 && lineend && pos.x - c.x > 2*yruling) {
+  if(!ts->label && !ts->refit && place == 0 && ts->anchorPos < 0 && lineend && pos.x - c.x > 2*yruling) {
     size_t at = byteOffset(text, best);
     Word* before = NULL;
     for(auto& w : ts->words)
@@ -953,7 +1083,7 @@ bool ScribbleArea::textBegin(Point pos, int place)
 
   textSession = ts;
   textRefresh(false);
-  if(app)
+  if(app && !ts->refit)
     app->textInputBegin(this);
   return true;
 }
@@ -1015,6 +1145,10 @@ void ScribbleArea::textRefresh(bool layout)
         s0.line == s1.line ? s1.x : page->width(), page->getYforLine(s1.line) + yruling).pad(2);
     scribbleDoc->updateCurrStroke(ts->selRect);
   }
+  if(ts->refit) {
+    scribbleDoc->doRefresh();
+    return;
+  }
   const TextSession::CaretPos& c = ts->carets[ts->cursor];
   Dim linetop = page->getYforLine(c.line);
   ts->caretRect = Rect::ltrb(c.x - 1, linetop + 0.12*yruling, c.x + 1, linetop + 0.96*yruling);
@@ -1048,6 +1182,10 @@ bool ScribbleArea::textUpdate(const char* text, int cursor, int selstart, int se
     std::string t1(text);
     corrected = ts->applyText(t1, cursor);
   }
+  // both are for one change of the text
+  ts->hasInkOrder = false;
+  ts->inkOrder.clear();
+  ts->unpaste();
   int ncarets = textchanged ? countChars(ts->text, ts->text.size()) + 1 : int(ts->carets.size());
   corrected = corrected || cursor < 0 || cursor >= ncarets;
   ts->cursor = std::max(0, std::min(cursor, ncarets - 1));
@@ -1070,7 +1208,21 @@ bool ScribbleArea::textSelection(int* start, int* end) const
 
 // Up or down: returns the cursor for the line above (dir = -1) or below (1) the caret.  If that line is
 //  not one of the session, the session is ended, one is started there, and -1 is returned
-int ScribbleArea::textMoveLine(int dir)
+// place in the text of the start (dir < 0) or the end of the line of the caret; -1 if there is no session
+int ScribbleArea::textLineEdge(int dir) const
+{
+  const TextSession* ts = textSession;
+  if(!ts || ts->refit)
+    return -1;
+  const int line = ts->carets[ts->cursor].line;
+  int res = ts->cursor;
+  while(res + dir >= 0 && res + dir < int(ts->carets.size()) && ts->carets[res + dir].line == line)
+    res += dir;
+  return res;
+}
+
+// extend: a selection is being made, so the caret stays in the text of the session
+int ScribbleArea::textMoveLine(int dir, bool extend)
 {
   TextSession* ts = textSession;
   if(!ts)
@@ -1085,6 +1237,8 @@ int ScribbleArea::textMoveLine(int dir)
   }
   if(best >= 0)
     return best;
+  if(extend)
+    return dir < 0 ? 0 : int(ts->carets.size()) - 1;
   Point p(ts->regionX(c.x), ts->page->getYforLine(c.line + dir) + yruling/2);
   if(p.y < 0 || p.y > ts->page->height())
     return ts->cursor;
@@ -1136,6 +1290,265 @@ bool ScribbleArea::textEdgeMove(int dir, bool remove)
     return false;
   textEnd(true);
   return textBegin(Point(left, ynext), -dir);
+}
+
+// Handwritten words copied with the text they are in (copy and cut while typing).  Other apps get the
+//  typed letters only; here the text is pasted with copies of its handwritten words, as long as the
+//  clipboard still holds those letters
+struct TextInkClip
+{
+  std::string plain;  // what the clipboard holds
+  std::string text;  // the same with a mark for each handwritten word
+  struct Ink { std::vector<Element*> elems; int line0; Dim left0; Dim width; };
+  std::vector<Ink> inks;
+  ~TextInkClip()
+  {
+    for(Ink& ink : inks)
+      for(Element* s : ink.elems) s->deleteNode();
+  }
+};
+static TextInkClip* textInkClip = NULL;
+
+static Element* cloneStroke(const Element* s)
+{
+  Element* c = s->cloneNode();
+  setPendingOffset(c, Point(0, 0));
+  if(c->node->xmlId()[0])
+    c->node->setXmlId("");
+  return c;
+}
+
+// ids of the handwritten words of the text, in order: kept with a state of the text, they tell undo and
+//  redo which word to put back for each mark (textInkOrder, before the text is set)
+std::vector<int> ScribbleArea::textInkIds() const
+{
+  std::vector<int> ids;
+  if(textSession) {
+    for(auto& w : textSession->words)
+      if(w->ink) ids.push_back(w->id);
+  }
+  return ids;
+}
+
+void ScribbleArea::textInkOrder(const std::vector<int>* ids)
+{
+  if(!textSession)
+    return;
+  textSession->hasInkOrder = ids != NULL;
+  textSession->inkOrder = ids ? *ids : std::vector<int>();
+}
+
+// the text from start to end (code points) was copied or cut: its handwritten words are kept with it
+void ScribbleArea::textInkCopy(int start, int end)
+{
+  TextSession* ts = textSession;
+  if(!ts || end <= start)
+    return;
+  const size_t a = byteOffset(ts->text, start), b = byteOffset(ts->text, end);
+  delete textInkClip;
+  textInkClip = NULL;
+  TextInkClip* clip = new TextInkClip;
+  clip->text = ts->text.substr(a, b - a);
+  for(auto& w : ts->words) {
+    if(!w->ink || w->a < a || w->b > b) continue;
+    TextInkClip::Ink ink = {{}, w->line0, w->left0, w->width};
+    for(Element* s : w->elems)
+      ink.elems.push_back(cloneStroke(s));
+    clip->inks.push_back(ink);
+  }
+  if(clip->inks.empty()) {
+    delete clip;
+    return;
+  }
+  for(size_t ii = 0; ii < clip->text.size();) {
+    if(isMarkAt(clip->text, ii)) { ii += TEXT_MARK_LEN; continue; }
+    clip->plain += clip->text[ii++];
+  }
+  textInkClip = clip;
+}
+
+// Paste while typing, the clipboard holding cliptext: if that is the text that was copied here with its
+//  handwritten words, text is set to it with its marks, and copies of the words wait for them
+bool ScribbleArea::textInkPaste(const char* cliptext, std::string* text)
+{
+  TextSession* ts = textSession;
+  if(!ts || ts->refit || !textInkClip)
+    return false;
+  std::string clip(cliptext ? cliptext : "");
+  for(size_t pos; (pos = clip.find('\r')) != std::string::npos;)
+    clip.erase(pos, 1);
+  if(clip != textInkClip->plain)
+    return false;
+  ts->unpaste();
+  for(const TextInkClip::Ink& ink : textInkClip->inks) {
+    std::unique_ptr<TextSession::Word> w(new TextSession::Word);
+    w->id = ts->nextId++;
+    w->ink = true;
+    w->fresh = true;
+    for(Element* s : ink.elems)
+      w->elems.push_back(cloneStroke(s));
+    w->line0 = ink.line0;
+    w->left0 = ink.left0;
+    w->width = ink.width;
+    w->prev0 = -1;
+    ts->pasteInk.push_back(std::move(w));
+  }
+  *text = textInkClip->text;
+  return true;
+}
+
+// Paste, while typing, of strokes that were copied from a page.  Low enough to be a word of the text,
+//  they are one: a copy waits for a mark, and 1 is returned.  Higher, they are a figure that gets lines of
+//  its own under the paragraph of the caret: the lines are made in the text, typing ends, the figure is
+//  pasted there, selected, and 2 is returned.  0: not for the text (typed words, boxes, a whole page)
+int ScribbleArea::textStrokesPaste(Clipboard* clipboard)
+{
+  TextSession* ts = textSession;
+  if(!ts || ts->refit || ts->label || clipboard->count() == 0 || clipboard->content->hasClass("external")
+      || clipboard->content->firstChild()->hasClass("write-page"))
+    return 0;
+  Page* page = ts->page;
+  const Dim yruling = page->yruling(true);
+  std::vector<Element*> els;
+  Rect bbox;
+  bool plain = true;
+  for(SvgNode* n : clipboard->content->children()) {
+    SvgNode* m = n->clone();
+    Element* s = m->hasExt() ? static_cast<Element*>(m->ext()) : new Element(m);
+    plain = plain && !s->isTextWord() && !s->isBox() && !s->isBookmark();
+    els.push_back(cloneStroke(s));
+    s->deleteNode();
+    bbox.rectUnion(els.back()->bbox());
+  }
+  const bool word = plain && bbox.isValid() && bbox.height() <= TEXT_DRAWING_LINES*yruling;
+  if(!plain || !bbox.isValid() || !word) {
+    for(Element* s : els)
+      s->deleteNode();
+    if(!plain || !bbox.isValid())
+      return 0;
+    // lines for the figure, after the paragraph of the caret
+    const int nlines = std::max(1, int(std::ceil(bbox.height()/yruling - 0.05)));
+    size_t at = ts->text.find('\n', byteOffset(ts->text, ts->cursor));
+    if(at == std::string::npos)
+      at = ts->text.size();
+    std::string t1 = ts->text;
+    t1.insert(at, nlines, '\n');
+    const int cursor = countChars(t1, at) + 1;
+    textUpdate(t1.c_str(), cursor);
+    ts = textSession;
+    const Point corner(ts->carets[ts->cursor].x, page->getYforLine(ts->carets[ts->cursor].line) + 0.1*yruling);
+    textEnd();
+    doPasteAt(clipboard, pageDimToDim(corner), PasteFlags(PasteCorner | PasteUndoable));
+    uiChanged(UIState::Paste);
+    scribbleDoc->doRefresh();
+    return 2;
+  }
+  ts->unpaste();
+  std::unique_ptr<TextSession::Word> w(new TextSession::Word);
+  w->id = ts->nextId++;
+  w->ink = true;
+  w->fresh = true;
+  w->elems = els;
+  w->line0 = page->getLine(bbox.center().y);
+  w->left0 = bbox.left;
+  w->width = bbox.width();
+  w->prev0 = -1;
+  ts->pasteInk.push_back(std::move(w));
+  return 1;
+}
+
+// the box of the session, as large as its text needs it; not valid if the session is not in a box
+Rect ScribbleArea::textBoxRect() const
+{
+  return textSession && textSession->box ? textSession->grownBox() : Rect();
+}
+
+// A box is resized: lay its text out again for the rectangle r, which is the one being dragged.  The text
+//  keeps its place from the top left corner of the box
+void ScribbleArea::textRefitUpdate(const Rect& r)
+{
+  TextSession* ts = textSession;
+  if(!ts || !ts->refit)
+    return;
+  Page* page = ts->page;
+  if(page->yruling() == 0)
+    page->yRuleOffset = ts->yRuleOffset;
+  const Dim yruling = page->yruling(true);
+  scribbleDoc->updateCurrStroke(ts->extent());
+  ts->target = r;
+  ts->regionRight = r.right;
+  ts->leftShift = r.left - ts->boxRect.left;
+  ts->shift = page->getLine(r.top + 0.5*yruling) - ts->boxTop;
+  ts->boxBottom = std::max(page->getLine(r.top + 0.5*yruling), page->getLine(r.bottom - 0.5*yruling));
+  textRefresh(true);
+}
+
+// end of the resizing: the box and its text are changed in the page (commit), in the undo step that the
+//  caller has open, or left as they were
+void ScribbleArea::textRefitEnd(bool commit)
+{
+  TextSession* ts = textSession;
+  if(!ts || !ts->refit)
+    return;
+  ts->inAction = true;
+  ts->dropped = !commit;
+  textEnd(true);
+}
+
+// The typing session is in a box and pos is on one of its handles: the session is ended for the box to be
+//  resized, and the box (as it is in the page now) and the edges of the handle are returned.  The place
+//  of the caret is kept, for textResume() to go on typing there afterwards
+Element* ScribbleArea::textBoxForResize(Point pos, bool touch, int* edges)
+{
+  TextSession* ts = textSession;
+  if(!ts || !ts->box || ts->refit || !Element::SHOW_BOXES)
+    return NULL;
+  const Rect r = ts->grownBox();
+  *edges = boxHandleHit(r, pos, touch);
+  if(!*edges)
+    return NULL;
+  // the word at the caret, or before it
+  const size_t cb = byteOffset(ts->text, ts->cursor);
+  const TextSession::CaretPos c = ts->carets[ts->cursor];
+  TextSession::Word* word = NULL;
+  for(auto& w : ts->words)
+    if(w->a <= cb) word = w.get();
+  textResumeWord = word ? (word->original() ? word->elems.front() : word->preview) : NULL;
+  textResumeOffset = word ? Point(c.x - word->left, (c.line - word->line)*ts->page->yruling(true)) : Point(0, 0);
+  textResumeCorner = Point(c.x - r.left, ts->page->getYforLine(c.line) - r.top);
+  Page* page = ts->page;
+  textEnd(true);
+  for(Element* s : page->children()) {
+    if(s->isBox() && approxEq(s->boxRect(), r, 0.01))
+      return s;
+  }
+  if(app)
+    app->textInputEnd();
+  return NULL;
+}
+
+// go on typing where the caret was before the box was resized
+void ScribbleArea::textResume()
+{
+  const Dim yruling = currPage->yruling(true);
+  Point p(NaN, NaN);
+  Rect box;
+  for(Element* s : currPage->children()) {
+    if(s == textResumeWord) {
+      // a typed word is placed by its line; a handwritten one by its middle
+      Rect b = s->bbox();
+      p = Point(b.left, currPage->getYforLine(currPage->getLine(s)) + yruling/2) + textResumeOffset;
+    }
+    if(s->isBox() && s->boxRect().contains(Point(textResumeBox.x + 1, textResumeBox.y + 1)))
+      box = s->boxRect();
+  }
+  if(p.isNaN() && box.isValid())
+    p = Point(box.left + textResumeCorner.x, box.top + textResumeCorner.y + yruling/2);
+  textResumeWord = NULL;
+  if(p.isNaN() || !textBegin(p)) {
+    if(app)
+      app->textInputEnd();
+  }
 }
 
 // Put what was typed in the page, as textEnd() does, and go on typing at the same place: before the
@@ -1196,8 +1609,9 @@ void ScribbleArea::textEnd(bool keepinput)
     props.height = ts->pageSize.height();
     page->setProperties(&props);
   }
-  if(ts->changed()) {
-    scribbleDoc->startAction(pagenum);
+  if(ts->changed() && !ts->dropped) {
+    if(!ts->inAction)
+      scribbleDoc->startAction(pagenum);
     ts->old->deleteStrokes();
     Rect bbox;
     for(auto& w : ts->words) {
@@ -1205,6 +1619,14 @@ void ScribbleArea::textEnd(bool keepinput)
         page->addStroke(w->preview);
         bbox.rectUnion(w->preview->bbox());
         w->preview = NULL;
+      }
+      else if(w->fresh) {
+        // pasted strokes, where the text has them
+        for(Element* s : w->elems) {
+          s->commitTransform();
+          page->addStroke(s);
+          bbox.rectUnion(s->bbox());
+        }
       }
     }
     ts->flow->commitTransform();
@@ -1214,8 +1636,8 @@ void ScribbleArea::textEnd(bool keepinput)
       ts->tail->commitTransform();
       bbox.rectUnion(ts->tail->getBBox());
     }
-    // the box that grew: a new outline in place of the old one, and what it pushed
-    if(ts->box && ts->grow > 0) {
+    // the box that grew or was resized: a new outline in place of the old one, and what it pushed
+    if(ts->box && ts->grownBox() != ts->boxRect) {
       Element* grown = Element::createBox(ts->grownBox(), ts->box);
       page->addStroke(grown, ts->box);
       page->removeStroke(ts->box);
@@ -1227,15 +1649,21 @@ void ScribbleArea::textEnd(bool keepinput)
     }
     if(bbox.isValid() && page == currPage)
       growPage(bbox, 0, -1, true);
-    scribbleDoc->endAction();
+    if(!ts->inAction)
+      scribbleDoc->endAction();
   }
   else {
     // deleting the selections removes the pending transforms
     for(auto& w : ts->words) {
       if(w->preview)
         w->preview->deleteNode();
+      if(w->fresh) {
+        for(Element* s : w->elems)
+          s->deleteNode();
+      }
     }
   }
+  ts->dropUnused();
   delete ts->under;
   delete ts->tail;
   delete ts->flow;
@@ -1262,6 +1690,14 @@ void ScribbleArea::textDrawCaret(Painter* painter)
   if(!ts || ts->page != currPage)
     return;
   const Dim yruling = ts->page->yruling(true);
+  if(ts->refit) {
+    if(Element::SHOW_BOXES) {
+      Element* outline = Element::createBox(ts->grownBox(), ts->box);
+      SvgPainter(painter).drawNode(outline->node);
+      outline->deleteNode();
+    }
+    return;
+  }
   // the selected characters: in each line, from the first to the last of their positions
   for(int ii = ts->selStart; ii < ts->selEnd && ts->selEnd < int(ts->carets.size());) {
     const int line = ts->carets[ii].line;
@@ -1280,9 +1716,13 @@ void ScribbleArea::textDrawCaret(Painter* painter)
   for(auto& w : ts->words) {
     if(w->preview)
       SvgPainter(painter).drawNode(w->preview->node);
+    if(w->fresh) {
+      for(Element* s : w->elems)
+        SvgPainter(painter).drawNode(s->node);
+    }
   }
   // the outline of a box that has grown, in place of the one in the page
-  if(ts->box && ts->grow > 0 && Element::SHOW_BOXES) {
+  if(ts->box && Element::HIDDEN_BOX == ts->box && Element::SHOW_BOXES) {
     Element* grown = Element::createBox(ts->grownBox(), ts->box);
     SvgPainter(painter).drawNode(grown->node);
     grown->deleteNode();
